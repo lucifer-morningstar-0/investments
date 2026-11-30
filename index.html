@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Family Investments</title>
+<meta name="theme-color" content="#2C6E68">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Investments">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:wght@500&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: light;
+  --paper: #F3F6F4; --card: #FFFFFF; --ink: #18263A; --muted: #5B6B78; --rule: #D6DFDA;
+  --teal: #2C6E68; --teal-soft: #E1EEEB; --on-teal: #FFFFFF;
+  --gain: #23784A; --loss: #B03A2E; --warn: #8A5E0E;
+  --seg1: #2C6E68; --seg2: #6E8FB8; --seg3: #C49A45; --seg4: #8C6BA8; --seg5: #5E9E6E; --seg6: #B9705B; --seg7: #7F8C8D; --seg8: #3F5973;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --serif: "IBM Plex Serif", Georgia, "Times New Roman", serif;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #0F171C; --card: #162229; --ink: #E4ECE9; --muted: #93A4AD; --rule: #26353D;
+    --teal: #7CC2B8; --teal-soft: #1D3236; --on-teal: #0F171C;
+    --gain: #6BC293; --loss: #E58C7F; --warn: #E0B35C;
+  }
+}
+*, *::before, *::after { box-sizing: inherit; }
+html { scroll-padding-top: env(safe-area-inset-top, 0px); }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+body::before {
+  content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px);
+  z-index: 10; background: var(--paper);
+}
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--teal); }
+:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+
+.wrap { max-width: 720px; margin: 0 auto; padding: 0 18px 120px; }
+.top {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--paper);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 0 10px; border-bottom: 1px solid var(--rule);
+}
+.top h1 { font-size: 16px; font-weight: 600; margin: 0; }
+.status {
+  border: 1px solid var(--rule); background: var(--card); border-radius: 999px;
+  padding: 5px 12px; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap;
+  max-width: 62vw; overflow: hidden; text-overflow: ellipsis;
+}
+.status.warn { color: var(--warn); }
+.status.busy::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%;
+  background: var(--teal); animation: pulse 1s ease-in-out infinite;
+}
+@keyframes pulse { 50% { opacity: .25; } }
+
+/* Hero figure: the one bold element */
+.hero { padding: 28px 0 22px; }
+.hero .label { color: var(--muted); font-size: 14px; }
+.hero .big { font: 500 clamp(40px, 11vw, 60px)/1.05 var(--serif); letter-spacing: -0.01em; margin: 6px 0 10px; }
+.hero .sub { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; color: var(--muted); }
+.hero .sub b { color: var(--ink); font-weight: 500; }
+.hero .sub b.gain { color: var(--gain); } .hero .sub b.loss { color: var(--loss); }
+
+.gain { color: var(--gain); } .loss { color: var(--loss); }
+
+.bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--rule); margin: 6px 0 10px; }
+.bar span { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--muted); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+
+h2 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 30px 0 8px; }
+.ledger { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; }
+.row {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; align-items: baseline;
+  padding: 14px 16px; border-top: 1px solid var(--rule); text-decoration: none; color: inherit;
+}
+.ledger > .row:first-child { border-top: 0; }
+a.row:hover { background: var(--teal-soft); }
+.row .name { font-weight: 500; }
+.row .amt { font-weight: 500; text-align: right; }
+.row .meta, .row .meta2 { font-size: 13px; color: var(--muted); }
+.row .meta2 { text-align: right; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; background: var(--rule);
+  border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
+.stat { background: var(--card); padding: 12px 14px; }
+.stat .k { font-size: 13px; color: var(--muted); }
+.stat .v { font-size: 17px; font-weight: 500; margin-top: 2px; }
+
+.note { background: var(--teal-soft); border-radius: 10px; padding: 14px 16px; font-size: 14px; }
+.note strong { font-weight: 600; }
+.empty { padding: 22px 16px; color: var(--muted); }
+.empty p { margin: 0 0 12px; }
+
+.rail { position: relative; height: 6px; background: var(--rule); border-radius: 3px; margin: 10px 0 6px; }
+.rail span { position: absolute; inset: 0 auto 0 0; background: var(--teal); border-radius: 3px; }
+.rail-labels { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+
+.back { display: inline-block; margin-top: 16px; font-size: 14px; text-decoration: none; }
+
+.goal { padding: 16px; border-top: 1px solid var(--rule); }
+.ledger > .goal:first-child { border-top: 0; }
+.goal-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.goal-head .name { font-weight: 600; font-size: 16px; }
+.goal-head .amt { font: 500 24px/1.1 var(--serif); }
+.goal .meta { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.months { display: flex; gap: 6px; overflow-x: auto; padding: 10px 0 4px; margin-top: 8px; }
+.months > div { flex: 0 0 auto; border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; text-align: center; min-width: 78px; }
+.months .m { font-size: 12px; color: var(--muted); }
+.months .p { font-size: 14px; font-weight: 500; }
+.months > .hit { border-color: var(--teal); background: var(--teal-soft); }
+
+form { display: grid; gap: 14px; margin-top: 14px; }
+label { display: grid; gap: 5px; font-size: 14px; color: var(--muted); }
+input, select {
+  width: 100%; padding: 11px 12px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--card); color: var(--ink); min-height: 44px;
+}
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.seg { display: flex; border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; background: var(--card); margin-top: 18px; }
+.seg button { flex: 1; border: 0; background: none; padding: 10px 6px; cursor: pointer; font-size: 14px; }
+.seg button[aria-pressed="true"] { background: var(--teal); color: var(--on-teal); font-weight: 500; }
+.btn {
+  border: 0; border-radius: 9px; padding: 12px 18px; background: var(--teal); color: var(--on-teal);
+  font-weight: 500; cursor: pointer; min-height: 44px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
+}
+.btn.ghost { background: none; color: var(--teal); border: 1px solid var(--rule); }
+.btn.danger { background: none; color: var(--loss); border: 1px solid var(--rule); }
+.btns { display: flex; flex-wrap: wrap; gap: 10px; }
+.err { color: var(--loss); font-size: 14px; }
+.hint { font-size: 13px; color: var(--muted); margin: 0; }
+
+.tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--card);
+  border-top: 1px solid var(--rule); padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.tabs div { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
+.tabs a { text-align: center; padding: 12px 4px 14px; text-decoration: none; color: var(--muted); font-size: 13px; font-weight: 500; }
+.tabs a[aria-current="page"] { color: var(--teal); box-shadow: inset 0 2px 0 var(--teal); }
+
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 9px; font-size: 14px;
+  z-index: 20; max-width: 90vw; opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+.toast.show { opacity: 1; }
+svg.chart { width: 100%; height: auto; display: block; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>Family Investments</h1>
+    <button class="status" id="status" type="button">Starting</button>
+  </header>
+  <main id="view"></main>
+</div>
+<nav class="tabs" aria-label="Sections"><div>
+  <a href="#home">Home</a><a href="#goals">Goals</a><a href="#add">Add</a><a href="#settings">Settings</a>
+</div></nav>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* ================= Storage ================= */
+const KEY = { cfg: 'fi.cfg', data: 'fi.data', pending: 'fi.pending', sync: 'fi.lastSync' };
+function load(k, fallback) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
+function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+const S = {
+  cfg: load(KEY.cfg, { url: '', token: '' }),
+  data: load(KEY.data, null),
+  pending: load(KEY.pending, []),
+  lastSync: load(KEY.sync, null),
+  syncing: false,
+  error: '',
+  addTab: 'txn',
+};
+
+/* ================= Helpers ================= */
+const INR = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+const NUM = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 });
+const money = v => INR.format(Math.round(v || 0));
+const signed = v => (v > 0 ? '+' : v < 0 ? '−' : '') + INR.format(Math.abs(Math.round(v || 0)));
+const pct = v => v == null || !isFinite(v) ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(1) + '%';
+const plainPct = v => (v * 100).toFixed(v * 100 % 1 ? 1 : 0) + '%';
+const tone = v => v > 0 ? 'gain' : v < 0 ? 'loss' : '';
+const num = v => typeof v === 'number' ? v : (parseFloat(String(v || '').replace(/[^0-9.\-]/g, '')) || 0);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const DAY = 864e5;
+
+function parseDate(v) {
+  if (!v) return null;
+  if (v instanceof Date) return v;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+}
+function today() { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function fmtDate(d) { return d ? d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '–'; }
+function fmtMonth(d) { return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }); }
+function addMonths(d, n) {
+  const r = new Date(d.getFullYear(), d.getMonth() + n, 1);
+  const last = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
+  r.setDate(Math.min(d.getDate(), last));
+  return r;
+}
+// Same as the Sheet's DATEDIF(a, b, "M"): whole months from a to b.
+function fullMonths(a, b) {
+  let m = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+  if (b.getDate() < a.getDate()) m--;
+  return m;
+}
+function uid() { return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)); }
+function ago(t) {
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+  return new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
+// Annualised return from dated cash flows (negative = money in, positive = money out).
+function xirr(flows) {
+  if (flows.length < 2) return null;
+  if (!flows.some(f => f.a < 0) || !flows.some(f => f.a > 0)) return null;
+  const t0 = Math.min(...flows.map(f => f.d.getTime()));
+  const f = r => flows.reduce((s, x) => s + x.a / Math.pow(1 + r, (x.d.getTime() - t0) / DAY / 365), 0);
+  let lo = -0.9999, hi = 10, flo = f(lo), fhi = f(hi);
+  if (flo * fhi > 0) return null;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2, fm = f(mid);
+    if (Math.abs(fm) < 1e-7) return mid;
+    if (flo * fm < 0) { hi = mid; } else { lo = mid; flo = fm; }
+  }
+  return (lo + hi) / 2;
+}
+
+/* ================= Model: everything is recalculated on the device ================= */
+function model() {
+  const D = S.data || {};
+  const pend = name => S.pending.filter(p => p.sheet === name).map(p => Object.assign({ _pending: true }, p.row));
+  const accounts = (D.Accounts || []);
+  const assets = [...(D.Assets || []), ...pend('Assets')];
+  const txns = [...(D.Transactions || []), ...pend('Transactions')];
+  const adjustments = [...(D['Goal Adjustments'] || []), ...pend('Goal Adjustments')];
+  const t = today();
+
+  const accById = Object.fromEntries(accounts.map(a => [a['Account ID'], a]));
+  const assetById = Object.fromEntries(assets.map(a => [a['Asset ID'], a]));
+
+  // Positions per account and asset
+  const pos = {};
+  txns.forEach(x => {
+    const k = x['Account ID'] + '|' + x['Asset ID'];
+    const p = pos[k] || (pos[k] = { account: x['Account ID'], asset: x['Asset ID'], ub: 0, ab: 0, us: 0, as: 0, inc: 0 });
+    const u = num(x['Units']), a = num(x['Amount (₹)']);
+    if (x['Type'] === 'Buy') { p.ub += u; p.ab += a; }
+    else if (x['Type'] === 'Sell') { p.us += u; p.as += a; }
+    else if (x['Type'] === 'Dividend' || x['Type'] === 'Interest') { p.inc += a; }
+  });
+  const positions = Object.values(pos).map(p => {
+    const as = assetById[p.asset] || {};
+    const avg = p.ub ? p.ab / p.ub : 0;
+    const held = p.ub - p.us;
+    const price = num(as['Current price (₹)']);
+    const cost = held * avg, value = held * price;
+    const owner = (accById[p.account] || {})['Owner'] || 'Unassigned';
+    return Object.assign(p, {
+      name: as['Name'] || p.asset, type: as['Type'] || 'Other', owner, held, avg, price, cost, value,
+      unreal: value - cost, unrealPct: cost ? (value - cost) / cost : 0, realised: p.as - p.us * avg,
+      priceDate: parseDate(as['Price updated on']), noPrice: held > 0 && !price,
+    });
+  });
+
+  // Per owner
+  const ownerNames = [...new Set(accounts.map(a => a['Owner']).filter(Boolean))];
+  const owners = ownerNames.map(name => {
+    const ps = positions.filter(p => p.owner === name);
+    const accIds = accounts.filter(a => a['Owner'] === name).map(a => a['Account ID']);
+    const sum = k => ps.reduce((s, p) => s + p[k], 0);
+    const flows = txns.filter(x => accIds.includes(x['Account ID'])).map(x => {
+      const a = num(x['Amount (₹)']), d = parseDate(x['Date']);
+      if (!d) return null;
+      return { d, a: x['Type'] === 'Buy' ? -a : a };
+    }).filter(Boolean);
+    const value = sum('value');
+    const first = flows.length ? new Date(Math.min(...flows.map(f => f.d))) : null;
+    let rate = null;
+    if (first && (t - first) / DAY >= 30) rate = xirr([...flows, { d: t, a: value }]);
+    const byType = {};
+    ps.filter(p => p.value > 0).forEach(p => { byType[p.type] = (byType[p.type] || 0) + p.value; });
+    return {
+      name, accounts: accIds, positions: ps.filter(p => p.held > 1e-9 || p.realised || p.inc).sort((a, b) => b.value - a.value),
+      value, cost: sum('cost'), unreal: sum('unreal'), realised: sum('realised'), income: sum('inc'),
+      invested: sum('ab'), xirr: rate, first, byType, missingPrices: ps.filter(p => p.noPrice).length,
+    };
+  });
+
+  // Capital managed for others
+  const capital = (D.Capital || []).map(c => {
+    const P = num(c['Principal (₹)']), r = num(c['Annual rate']), months = num(c['Tenure (months)']);
+    const start = parseDate(c['Start date']), repaid = parseDate(c['Repaid on']);
+    const maturity = start ? addMonths(start, months) : null;
+    const end = start ? new Date(Math.min((repaid || t).getTime(), maturity.getTime())) : null;
+    const days = start ? Math.max(0, Math.round((end - start) / DAY)) : 0;
+    const interest = P * r * days / 365;
+    const totalDays = start ? Math.round((maturity - start) / DAY) : 0;
+    const acc = accById[c['Invested in account']] || {};
+    return {
+      id: c['Arrangement ID'], lender: c['Lender'], account: c['Invested in account'], accountOwner: acc['Owner'],
+      P, r, months, start, maturity, repaid, days, totalDays, interest, terms: c['Interest terms'],
+      owed: repaid ? 0 : P + interest, atMaturity: P * (1 + r * months / 12),
+      daysLeft: repaid || !maturity ? null : Math.max(0, Math.round((maturity - t) / DAY)),
+      status: repaid ? 'Repaid' : (maturity && t >= maturity ? 'Due' : 'Active'),
+    };
+  });
+
+  // Goals
+  const goals = (D.Goals || []).map(g => {
+    const id = g['Goal ID'];
+    const monthly = num(g['Monthly amount (₹)']), opening = num(g['Opening balance (₹)']);
+    const first = parseDate(g['First monthly contribution']);
+    const target = num(g['Target amount (₹)']) || null, targetDate = parseDate(g['Target date']);
+    const bought = parseDate(g['Purchased on']), cost = num(g['Actual cost (₹)']);
+    const asOf = bought || t;
+    const contribs = d => (!first || d < first) ? 0 : fullMonths(first, d) + 1;
+    const adj = adjustments.filter(a => a['Goal ID'] === id).reduce((s, a) => s + num(a['Amount (₹)']), 0);
+    const saved = opening + monthly * contribs(asOf) + adj;
+    const projection = [];
+    for (let i = 1; i <= 12; i++) { const d = addMonths(t, i); projection.push({ d, v: opening + monthly * contribs(d) + adj }); }
+    return {
+      id, name: g['Goal'] || id, monthly, opening, first, target, targetDate, bought, cost, adj, saved,
+      count: contribs(asOf), progress: target ? saved / target : null,
+      atTarget: targetDate ? opening + monthly * contribs(targetDate) + adj : null,
+      projection, leftover: bought ? saved - cost : null,
+      status: bought ? 'Completed' : (target && saved >= target ? 'Target reached' : 'Saving'),
+    };
+  });
+
+  const me = owners.find(o => o.name === 'Me');
+  const owedByMe = capital.filter(c => c.accountOwner === 'Me').reduce((s, c) => s + c.owed, 0);
+  return {
+    owners, capital, goals, assets, accounts, positions,
+    family: {
+      value: owners.reduce((s, o) => s + o.value, 0), cost: owners.reduce((s, o) => s + o.cost, 0),
+      unreal: owners.reduce((s, o) => s + o.unreal, 0),
+    },
+    me, owedByMe, netEquity: me ? me.value - owedByMe : -owedByMe,
+    earmarked: goals.filter(g => !g.bought).reduce((s, g) => s + g.saved, 0),
+    snapshots: (D.Snapshots || []).filter(s => /^\d{4}-\d{2}$/.test(String(s['Month']))),
+  };
+}
+
+/* ================= Sync ================= */
+async function call(params, body) {
+  if (!S.cfg.url) throw new Error('No connection set up yet. Add your link and token in Settings.');
+  let res;
+  if (body) {
+    res = await fetch(S.cfg.url, { method: 'POST', body: JSON.stringify(Object.assign({ token: S.cfg.token }, body)),
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+  } else {
+    const q = new URLSearchParams(Object.assign({ token: S.cfg.token }, params));
+    res = await fetch(S.cfg.url + (S.cfg.url.includes('?') ? '&' : '?') + q);
+  }
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch (e) { throw new Error('The link did not return data. Check that it ends in /exec and access is set to Anyone.'); }
+  if (!json.ok) throw new Error(json.error === 'Unauthorised' ? 'The token does not match. Copy it again from the Tracker menu.' : (json.error || 'Request failed'));
+  return json;
+}
+
+async function sync(opts = {}) {
+  if (S.syncing) return;
+  if (!S.cfg.url || !S.cfg.token) { renderStatus(); return; }
+  if (!navigator.onLine) { renderStatus(); return; }
+  S.syncing = true; S.error = ''; renderStatus();
+  try {
+    // Send waiting entries first, one request per tab.
+    const order = ['Assets', 'Transactions', 'Goal Adjustments'];
+    for (const sheet of order) {
+      const items = S.pending.filter(p => p.sheet === sheet);
+      if (!items.length) continue;
+      await call(null, { action: 'add', sheet, rows: items.map(p => p.row) });
+      const sent = new Set(items.map(p => p.id));
+      S.pending = S.pending.filter(p => !sent.has(p.id));
+      save(KEY.pending, S.pending);
+    }
+    if (opts.refreshPrices) await call(null, { action: 'refresh' });
+    const res = await call({ action: 'data' });
+    S.data = res.data; S.lastSync = Date.now();
+    save(KEY.data, S.data); save(KEY.sync, S.lastSync);
+    if (opts.toast) toast(opts.toast);
+  } catch (e) {
+    S.error = e.message === 'Failed to fetch' ? 'Could not reach your Sheet. Check your connection.' : e.message;
+    if (opts.toast) toast(S.error);
+  } finally {
+    S.syncing = false; render();
+  }
+}
+
+function queue(sheet, row) {
+  S.pending.push({ id: uid(), sheet, row, at: Date.now() });
+  save(KEY.pending, S.pending);
+}
+
+/* ================= Rendering ================= */
+const $ = s => document.querySelector(s);
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function renderStatus() {
+  const el = $('#status'); el.className = 'status';
+  const n = S.pending.length;
+  if (!S.cfg.url || !S.cfg.token) { el.textContent = 'Set up connection'; el.classList.add('warn'); return; }
+  if (S.syncing) { el.textContent = 'Syncing'; el.classList.add('busy'); return; }
+  if (!navigator.onLine) { el.textContent = n ? `Offline, ${n} waiting` : (S.lastSync ? `Offline, saved ${ago(S.lastSync)}` : 'Offline'); el.classList.add('warn'); return; }
+  if (S.error) { el.textContent = 'Sync failed, tap to retry'; el.classList.add('warn'); return; }
+  if (n) { el.textContent = `${n} waiting to sync`; el.classList.add('warn'); return; }
+  el.textContent = S.lastSync ? `Synced ${ago(S.lastSync)}` : 'Not synced yet';
+}
+
+const COLORS = ['var(--seg1)', 'var(--seg2)', 'var(--seg3)', 'var(--seg4)', 'var(--seg5)', 'var(--seg6)', 'var(--seg7)', 'var(--seg8)'];
+function stackBar(parts) {
+  const total = parts.reduce((s, p) => s + Math.max(0, p.v), 0);
+  if (!total) return '';
+  return `<div class="bar" role="img" aria-label="${esc(parts.map(p => p.k + ' ' + Math.round(p.v / total * 100) + '%').join(', '))}">${
+    parts.map((p, i) => `<span style="width:${p.v / total * 100}%;background:${COLORS[i % COLORS.length]}"></span>`).join('')}</div>
+    <div class="legend">${parts.map((p, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${esc(p.k)} ${Math.round(p.v / total * 100)}%</span>`).join('')}</div>`;
+}
+
+function ownerSlug(name) { return 'o-' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-'); }
+
+function viewHome(M) {
+  if (!S.data) return firstRun();
+  const f = M.family;
+  const lenders = M.capital.filter(c => c.status !== 'Repaid');
+  const hurdle = lenders.length ? Math.max(...lenders.map(c => c.r)) : null;
+  const me = M.me;
+  let html = `<section class="hero">
+    <div class="label">Family portfolio value</div>
+    <div class="big">${money(f.value)}</div>
+    <div class="sub"><span>Invested <b>${money(f.cost)}</b></span>
+      <span>Unrealised <b class="${tone(f.unreal)}">${signed(f.unreal)} (${pct(f.cost ? f.unreal / f.cost : 0)})</b></span></div>
+  </section>`;
+  if (M.owners.length > 1) html += stackBar(M.owners.map(o => ({ k: o.name === 'Me' ? 'You' : o.name, v: o.value })));
+
+  html += `<h2>People</h2><div class="ledger">`;
+  M.owners.forEach(o => {
+    const sub = o.name === 'Me' && M.owedByMe ? `After capital owed: ${money(M.netEquity)}` : (n => `${n} holding${n === 1 ? '' : 's'}`)(o.positions.filter(p => p.held > 1e-9).length);
+    html += `<a class="row" href="#${ownerSlug(o.name)}"><span class="name">${esc(o.name === 'Me' ? 'You' : o.name)}</span>
+      <span class="amt">${money(o.value)}</span><span class="meta">${sub}</span>
+      <span class="meta2 ${tone(o.unreal)}">${pct(o.cost ? o.unreal / o.cost : 0)}</span></a>`;
+  });
+  M.capital.forEach(c => {
+    const when = c.status === 'Repaid' ? `Repaid ${fmtDate(c.repaid)}` : c.status === 'Due' ? 'Due now' : `Due ${fmtDate(c.maturity)}`;
+    html += `<a class="row" href="#c-${esc(c.id)}"><span class="name">${esc(c.lender)}'s capital</span>
+      <span class="amt">${money(c.owed)}</span><span class="meta">Owed today, ${plainPct(c.r)} simple</span>
+      <span class="meta2">${when}</span></a>`;
+  });
+  html += `</div>`;
+
+  if (hurdle != null) {
+    html += `<h2>Your return against what you owe</h2><div class="note">`;
+    if (me && me.xirr != null) {
+      const diff = me.xirr - hurdle;
+      html += `Your account is returning <strong class="${tone(diff)}">${pct(me.xirr)}</strong> a year, against the <strong>${plainPct(hurdle)}</strong> you owe. ` +
+        (diff >= 0 ? `You are ahead by ${(diff * 100).toFixed(1)} points.` : `You are behind by ${(Math.abs(diff) * 100).toFixed(1)} points.`);
+    } else {
+      html += `Once your account has at least a month of transactions, this compares its annual return with the ${plainPct(hurdle)} you owe.`;
+    }
+    html += `</div>`;
+  }
+
+  const active = M.goals.filter(g => !g.bought);
+  if (active.length) {
+    html += `<h2>Set aside for purchases</h2><div class="ledger"><a class="row" href="#goals">
+      <span class="name">${active.length === 1 ? esc(active[0].name) : active.length + ' goals'}</span><span class="amt">${money(M.earmarked)}</span>
+      <span class="meta">Kept separate from investments</span><span class="meta2"></span></a></div>`;
+  }
+  if (M.snapshots.length >= 2) html += `<h2>Month-end history</h2><div class="ledger" style="padding:14px 16px">${historyChart(M.snapshots)}</div>`;
+  const missing = M.owners.reduce((s, o) => s + o.missingPrices, 0);
+  if (missing) html += `<p class="hint" style="margin-top:16px">${missing} holding${missing > 1 ? 's have' : ' has'} no current price, so ${missing > 1 ? 'they count' : 'it counts'} as zero. Add a price source in the Assets tab.</p>`;
+  return html;
+}
+
+function historyChart(snaps) {
+  const pts = snaps.map(s => ({ m: s['Month'], v: num(s['My portfolio (₹)']) + num(s["Mother's portfolio (₹)"]) }));
+  const W = 400, H = 150, pad = 14;
+  const hi = Math.max(...pts.map(p => p.v)), lo = Math.min(...pts.map(p => p.v)), span = (hi - lo) || hi || 1;
+  const max = hi + span * 0.15, min = Math.max(0, lo - span * 0.15);
+  const x = i => pad + i * (W - pad * 2) / (pts.length - 1);
+  const y = v => H - pad - 10 - (v - min) / (max - min || 1) * (H - pad * 2 - 10);
+  const d = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.v).toFixed(1)).join(' ');
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Family portfolio value by month">
+    <path d="${d}" fill="none" stroke="var(--teal)" stroke-width="2.5" stroke-linejoin="round"/>
+    ${pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.v)}" r="3.5" fill="var(--teal)"><title>${esc(p.m)}: ${money(p.v)}</title></circle>`).join('')}
+    <text x="${pad}" y="${H - 4}" font-size="11" fill="var(--muted)">${esc(pts[0].m)}</text>
+    <text x="${W - pad}" y="${H - 4}" font-size="11" fill="var(--muted)" text-anchor="end">${esc(pts[pts.length - 1].m)}</text>
+  </svg>`;
+}
+
+function viewOwner(M, slug) {
+  const o = M.owners.find(x => ownerSlug(x.name) === slug);
+  if (!o) return viewHome(M);
+  const title = o.name === 'Me' ? 'Your portfolio' : `${o.name}'s portfolio`;
+  let html = `<a class="back" href="#home">Back to home</a>
+    <section class="hero"><div class="label">${esc(title)}</div><div class="big">${money(o.value)}</div>
+    <div class="sub"><span>Invested <b>${money(o.cost)}</b></span><span>Unrealised <b class="${tone(o.unreal)}">${signed(o.unreal)}</b></span></div></section>
+    <div class="stats">
+      <div class="stat"><div class="k">Annual return (XIRR)</div><div class="v ${tone(o.xirr)}">${o.xirr == null ? '–' : pct(o.xirr)}</div></div>
+      <div class="stat"><div class="k">Unrealised gain</div><div class="v ${tone(o.unreal)}">${pct(o.cost ? o.unreal / o.cost : 0)}</div></div>
+      <div class="stat"><div class="k">Realised gain</div><div class="v ${tone(o.realised)}">${signed(o.realised)}</div></div>
+      <div class="stat"><div class="k">Dividends and interest</div><div class="v">${money(o.income)}</div></div>
+    </div>`;
+  if (o.name === 'Me' && M.owedByMe) {
+    html += `<div class="note" style="margin-top:14px">This account also holds capital you owe <strong>${money(M.owedByMe)}</strong> on today. After that, your own share is <strong class="${tone(M.netEquity)}">${money(M.netEquity)}</strong>.</div>`;
+  }
+  const types = Object.entries(o.byType).sort((a, b) => b[1] - a[1]);
+  if (types.length) html += `<h2>By asset type</h2>` + stackBar(types.map(([k, v]) => ({ k, v })));
+  html += `<h2>Holdings</h2><div class="ledger">`;
+  if (!o.positions.length) {
+    html += `<div class="empty"><p>No holdings yet. Record a purchase to see it here.</p><a class="btn" href="#add">Add a purchase</a></div>`;
+  }
+  o.positions.forEach(p => {
+    const sold = p.held <= 1e-9;
+    html += `<div class="row"><span class="name">${esc(p.name)}</span>
+      <span class="amt">${sold ? 'Sold' : money(p.value)}</span>
+      <span class="meta">${esc(p.type)}, ${NUM.format(p.held)} units${p.noPrice ? ', no price yet' : ''}</span>
+      <span class="meta2 ${tone(sold ? p.realised : p.unreal)}">${sold ? signed(p.realised) : pct(p.unrealPct)}</span></div>`;
+  });
+  return html + `</div>`;
+}
+
+function viewCapital(M, id) {
+  const c = M.capital.find(x => 'c-' + x.id === id);
+  if (!c) return viewHome(M);
+  const me = M.owners.find(o => o.name === c.accountOwner);
+  const progress = c.totalDays ? Math.min(1, c.days / c.totalDays) : 0;
+  let html = `<a class="back" href="#home">Back to home</a>
+    <section class="hero"><div class="label">Owed to ${esc(c.lender)} today</div><div class="big">${money(c.owed)}</div>
+    <div class="sub"><span>Principal <b>${money(c.P)}</b></span><span>Interest so far <b>${money(c.interest)}</b></span></div></section>
+    <div class="rail" role="img" aria-label="${Math.round(progress * 100)}% of the term complete"><span style="width:${progress * 100}%"></span></div>
+    <div class="rail-labels"><span>${fmtDate(c.start)}</span><span>${c.status === 'Repaid' ? 'Repaid ' + fmtDate(c.repaid) : c.daysLeft + ' days left'}</span><span>${fmtDate(c.maturity)}</span></div>
+    <h2>Terms</h2><div class="stats">
+      <div class="stat"><div class="k">Rate</div><div class="v">${plainPct(c.r)} a year</div></div>
+      <div class="stat"><div class="k">Interest</div><div class="v">${esc(c.terms || 'Simple')}</div></div>
+      <div class="stat"><div class="k">Owed at maturity</div><div class="v">${money(c.atMaturity)}</div></div>
+      <div class="stat"><div class="k">Status</div><div class="v">${c.status}</div></div>
+    </div>`;
+  html += `<h2>How his capital is doing</h2><div class="note">`;
+  if (me && me.xirr != null && c.days > 0) {
+    const earned = c.P * (Math.pow(1 + me.xirr, c.days / 365) - 1);
+    const spread = earned - c.interest;
+    html += `At your account's return of <strong>${pct(me.xirr)}</strong> a year, his ${money(c.P)} has earned about <strong>${money(earned)}</strong> so far, against <strong>${money(c.interest)}</strong> owed in interest. ` +
+      `That leaves you <strong class="${tone(spread)}">${signed(spread)}</strong>.`;
+  } else {
+    html += `Once your account has at least a month of transactions, this estimates what his capital has earned compared with the interest you owe.`;
+  }
+  return html + `</div><p class="hint" style="margin-top:12px">To record repayment, fill in Repaid on and Amount repaid in the Capital tab.</p>`;
+}
+
+function viewGoals(M) {
+  if (!S.data) return firstRun();
+  const active = M.goals.filter(g => !g.bought), done = M.goals.filter(g => g.bought);
+  let html = `<section class="hero"><div class="label">Set aside for purchases</div><div class="big">${money(M.earmarked)}</div>
+    <div class="sub"><span>${active.length} active goal${active.length === 1 ? '' : 's'}</span></div></section>`;
+  if (!M.goals.length) return html + `<div class="ledger"><div class="empty"><p>No goals yet. Add one as a new row in the Goals tab of your Sheet, then sync.</p></div></div>`;
+  html += `<div class="ledger">`;
+  active.forEach(g => {
+    html += `<div class="goal"><div class="goal-head"><span class="name">${esc(g.name)}</span><span class="amt">${money(g.saved)}</span></div>
+      <div class="meta">${money(g.monthly)} a month${g.opening ? `, started with ${money(g.opening)}` : ''}${g.adj ? `, corrections ${signed(g.adj)}` : ''}</div>`;
+    if (g.target) {
+      html += `<div class="rail" role="img" aria-label="${Math.round(Math.min(1, g.progress) * 100)}% of target"><span style="width:${Math.min(1, g.progress) * 100}%"></span></div>
+        <div class="rail-labels"><span>${Math.round(g.progress * 100)}% of ${money(g.target)}</span><span>${g.status}</span></div>`;
+    }
+    if (g.targetDate) html += `<div class="meta">By ${fmtDate(g.targetDate)}: ${money(g.atTarget)}</div>`;
+    html += `<div class="meta" style="margin-top:10px">If you buy in…</div><div class="months">${g.projection.map(p =>
+      `<div class="${g.target && p.v >= g.target ? 'hit' : ''}"><div class="m">${fmtMonth(p.d)}</div><div class="p">${money(p.v)}</div></div>`).join('')}</div>
+      <div class="btns" style="margin-top:10px"><a class="btn ghost" href="#add" data-goal="${esc(g.id)}">Correct a month</a></div></div>`;
+  });
+  html += `</div>`;
+  if (done.length) {
+    html += `<h2>Past purchases</h2><div class="ledger">`;
+    done.forEach(g => {
+      html += `<div class="row"><span class="name">${esc(g.name)}</span><span class="amt">${money(g.cost)}</span>
+        <span class="meta">Saved ${money(g.saved)} over ${g.count} months, bought ${fmtDate(g.bought)}</span>
+        <span class="meta2 ${tone(g.leftover)}">${signed(g.leftover)} left</span></div>`;
+    });
+    html += `</div>`;
+  }
+  return html + `<p class="hint" style="margin-top:12px">To add a goal or mark one as bought, edit the Goals tab in your Sheet, then sync.</p>`;
+}
+
+function viewAdd(M) {
+  if (!S.data) return firstRun();
+  const tab = S.addTab;
+  const seg = `<div class="seg" role="group" aria-label="What to add">
+    <button type="button" data-tab="txn" aria-pressed="${tab === 'txn'}">Transaction</button>
+    <button type="button" data-tab="adj" aria-pressed="${tab === 'adj'}">Goal correction</button>
+    <button type="button" data-tab="asset" aria-pressed="${tab === 'asset'}">New asset</button></div>`;
+  const opts = (list, val, label) => list.map(x => `<option value="${esc(val(x))}">${esc(label(x))}</option>`).join('');
+  let form = '';
+  if (tab === 'txn') {
+    form = `<form id="f-txn" novalidate>
+      <div class="two"><label>Date<input type="date" name="Date" value="${iso(today())}" required></label>
+      <label>Type<select name="Type" id="txn-type"><option>Buy</option><option>Sell</option><option>Dividend</option><option>Interest</option></select></label></div>
+      <label>Account<select name="Account ID" required>${opts(M.accounts, a => a['Account ID'], a => `${a['Account name']} (${a['Owner'] === 'Me' ? 'You' : a['Owner']})`)}</select></label>
+      <label>Asset<select name="Asset ID" required><option value="">Choose an asset</option>${opts([...M.assets].sort((a, b) => String(a['Name']).localeCompare(b['Name'])), a => a['Asset ID'], a => a['Name'] || a['Asset ID'])}</select></label>
+      <p class="hint">Not in the list? <a href="#add" data-tab="asset">Add it as a new asset</a> first.</p>
+      <div class="two"><label id="units-l">Units<input type="number" name="Units" step="any" min="0" inputmode="decimal"></label>
+      <label><span id="amt-label">Total paid (₹)</span><input type="number" name="Amount (₹)" step="any" min="0" inputmode="decimal" required></label></div>
+      <label>Notes<input type="text" name="Notes" placeholder="Optional, for example SIP instalment"></label>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save transaction</button></div></form>`;
+  } else if (tab === 'adj') {
+    const goals = M.goals.filter(g => !g.bought);
+    if (!goals.length) form = `<div class="ledger" style="margin-top:14px"><div class="empty"><p>No active goals. Add one in the Goals tab of your Sheet.</p></div></div>`;
+    else form = `<form id="f-adj" novalidate>
+      <p class="hint">Goals assume you set aside the monthly amount on schedule. Record a month that was different here.</p>
+      <label>Goal<select name="Goal ID">${opts(goals, g => g.id, g => g.name)}</select></label>
+      <div class="two"><label>Date<input type="date" name="Date" value="${iso(today())}"></label>
+      <label>This month I set aside<select name="dir"><option value="-1">Less than planned</option><option value="1">More than planned</option></select></label></div>
+      <label>By how much (₹)<input type="number" name="amount" step="any" min="0" inputmode="decimal" required placeholder="For a skipped month, the full monthly amount"></label>
+      <label>Note<input type="text" name="Note" placeholder="Optional"></label>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save correction</button></div></form>`;
+  } else {
+    form = `<form id="f-asset" novalidate>
+      <label>Name<input type="text" name="Name" required placeholder="For example, Parag Parikh Flexi Cap Fund Direct Growth"></label>
+      <div class="two"><label>Type<select name="Type">${['Stock', 'ETF', 'Mutual fund', 'Bond', 'Gold', 'Crypto', 'Real estate', 'Other'].map(t => `<option>${t}</option>`).join('')}</select></label>
+      <label>Price source<select name="Price source"><option>NSE</option><option>BSE</option><option>AMFI</option><option>CoinGecko</option><option>Manual</option></select></label></div>
+      <label>Symbol or scheme code<input type="text" name="Symbol or scheme code" placeholder="NSE symbol, BSE code, AMFI scheme code or CoinGecko id"></label>
+      <label>ISIN<input type="text" name="ISIN" placeholder="Optional, helps match mutual funds"></label>
+      <label>Current price (₹)<input type="number" name="Current price (₹)" step="any" min="0" inputmode="decimal" placeholder="Only needed for Manual"></label>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save asset</button></div></form>`;
+  }
+  return `<section class="hero" style="padding-bottom:4px"><div class="label">Add an entry</div></section>${seg}${form}
+    <p class="hint" style="margin-top:14px">Entries are saved on this device first and sent to your Sheet when you are online.</p>`;
+}
+
+function viewSettings() {
+  const pend = S.pending;
+  return `<section class="hero" style="padding-bottom:4px"><div class="label">Settings</div></section>
+    <form id="f-cfg" novalidate>
+      <label>Web app link<input type="url" name="url" value="${esc(S.cfg.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+      <label>Token<input type="password" name="token" value="${esc(S.cfg.token)}" autocomplete="off"></label>
+      <p class="hint">Both are in your Sheet under Tracker, Show app link and token. They are stored only on this device.</p>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save and connect</button></div>
+    </form>
+    <h2>Sync</h2><div class="ledger">
+      <div class="row"><span class="name">Last synced</span><span class="amt">${S.lastSync ? new Date(S.lastSync).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never'}</span></div>
+      <div class="row"><span class="name">Waiting to sync</span><span class="amt">${pend.length}</span></div>
+    </div>
+    ${S.error ? `<p class="err">${esc(S.error)}</p>` : ''}
+    <div class="btns" style="margin-top:12px"><button class="btn ghost" type="button" id="b-sync">Sync now</button>
+      <button class="btn ghost" type="button" id="b-prices">Update prices and sync</button></div>
+    ${pend.length ? `<h2>Entries waiting to sync</h2><div class="ledger">${pend.map(p => `<div class="row">
+      <span class="name">${esc(p.sheet === 'Transactions' ? `${p.row['Type']} ${p.row['Asset ID']}` : p.sheet === 'Assets' ? `New asset ${p.row['Name']}` : `Correction for ${p.row['Goal ID']}`)}</span>
+      <span class="amt">${p.row['Amount (₹)'] != null && p.row['Amount (₹)'] !== '' ? money(Math.abs(num(p.row['Amount (₹)']))) : ''}</span>
+      <span class="meta">${esc(p.row['Date'] || '')}</span><span class="meta2"><button class="btn danger" style="padding:4px 10px;min-height:0" type="button" data-del="${esc(p.id)}">Remove</button></span></div>`).join('')}</div>` : ''}
+    <h2>This device</h2>
+    <p class="hint">A copy of your data is kept in this browser so the app works offline. Removing it does not change your Sheet.</p>
+    <div class="btns" style="margin-top:10px"><button class="btn danger" type="button" id="b-wipe">Remove data from this device</button></div>`;
+}
+
+function firstRun() {
+  return `<section class="hero"><div class="label">Welcome</div><div class="big" style="font-size:34px">Connect your Sheet</div></section>
+    <div class="note">Paste the web app link and token from your Sheet's Tracker menu into Settings. After the first sync, everything works offline too.</div>
+    <div class="btns" style="margin-top:14px"><a class="btn" href="#settings">Open settings</a></div>`;
+}
+
+function route() { return (location.hash || '#home').slice(1); }
+
+function render() {
+  renderStatus();
+  const r = route(), M = model();
+  let html;
+  if (r === 'goals') html = viewGoals(M);
+  else if (r === 'add') html = viewAdd(M);
+  else if (r === 'settings') html = viewSettings();
+  else if (r.startsWith('o-')) html = viewOwner(M, r);
+  else if (r.startsWith('c-')) html = viewCapital(M, r);
+  else html = viewHome(M);
+  $('#view').innerHTML = html;
+  const tabFor = r.startsWith('o-') || r.startsWith('c-') ? 'home' : r;
+  document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.getAttribute('href') === '#' + tabFor ? 'page' : 'false'));
+  bind();
+}
+
+/* ================= Events ================= */
+function showErr(msg) { const e = $('#err'); if (e) { e.textContent = msg; e.hidden = !msg; } }
+function formObj(f) { return Object.fromEntries(new FormData(f).entries()); }
+
+function afterSave(msg) {
+  if (navigator.onLine && S.cfg.url) { render(); sync({ toast: msg + ' and synced' }); }
+  else { toast(msg + '. It will sync when you are online.'); render(); }
+}
+
+function bind() {
+  document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', e => {
+    S.addTab = b.dataset.tab; if (b.tagName === 'A') e.preventDefault(); location.hash = '#add'; render();
+  }));
+  document.querySelectorAll('[data-goal]').forEach(b => b.addEventListener('click', () => { S.addTab = 'adj'; S.presetGoal = b.dataset.goal; }));
+  if (S.presetGoal && $('#f-adj')) { $('#f-adj')['Goal ID'].value = S.presetGoal; S.presetGoal = null; }
+
+  const type = $('#txn-type');
+  if (type) {
+    const sync2 = () => {
+      const t = type.value, income = t === 'Dividend' || t === 'Interest';
+      $('#units-l').hidden = income;
+      $('#amt-label').textContent = t === 'Buy' ? 'Total paid (₹)' : t === 'Sell' ? 'Total received (₹)' : 'Amount received (₹)';
+    };
+    type.addEventListener('change', sync2); sync2();
+  }
+
+  const ft = $('#f-txn');
+  if (ft) ft.addEventListener('submit', e => {
+    e.preventDefault();
+    const o = formObj(ft), income = o.Type === 'Dividend' || o.Type === 'Interest';
+    if (!o['Asset ID']) return showErr('Choose an asset.');
+    if (!(num(o['Amount (₹)']) > 0)) return showErr('Enter the amount.');
+    if (!income && !(num(o.Units) > 0)) return showErr('Enter the number of units.');
+    if (o.Type === 'Sell') {
+      const p = model().positions.find(p => p.account === o['Account ID'] && p.asset === o['Asset ID']);
+      if (!p || p.held + 1e-9 < num(o.Units)) return showErr(`This account holds ${p ? NUM.format(p.held) : 0} units of this asset.`);
+    }
+    queue('Transactions', { 'Date': o.Date, 'Account ID': o['Account ID'], 'Asset ID': o['Asset ID'], 'Type': o.Type,
+      'Units': income ? '' : num(o.Units), 'Amount (₹)': num(o['Amount (₹)']), 'Notes': o.Notes || '', 'Entry ID': uid() });
+    afterSave('Transaction saved');
+  });
+
+  const fa = $('#f-adj');
+  if (fa) fa.addEventListener('submit', e => {
+    e.preventDefault();
+    const o = formObj(fa);
+    if (!(num(o.amount) > 0)) return showErr('Enter how much more or less you set aside.');
+    queue('Goal Adjustments', { 'Date': o.Date, 'Goal ID': o['Goal ID'], 'Amount (₹)': num(o.amount) * num(o.dir), 'Note': o.Note || '', 'Entry ID': uid() });
+    location.hash = '#goals';
+    afterSave('Correction saved');
+  });
+
+  const fs = $('#f-asset');
+  if (fs) fs.addEventListener('submit', e => {
+    e.preventDefault();
+    const o = formObj(fs);
+    if (!o.Name.trim()) return showErr('Enter a name.');
+    if (o['Price source'] !== 'Manual' && !o['Symbol or scheme code'].trim() && !o.ISIN.trim()) return showErr('Enter a symbol, scheme code or ISIN so prices can update.');
+    const existing = new Set(model().assets.map(a => a['Asset ID']));
+    let id = (o['Symbol or scheme code'].trim() || o.Name).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'ASSET';
+    let n = 2, base = id; while (existing.has(id)) id = base + '-' + n++;
+    queue('Assets', { 'Asset ID': id, 'Name': o.Name.trim(), 'Type': o.Type, 'Price source': o['Price source'],
+      'Symbol or scheme code': o['Symbol or scheme code'].trim(), 'ISIN': o.ISIN.trim(),
+      'Current price (₹)': o['Current price (₹)'] ? num(o['Current price (₹)']) : '', 'Price updated on': o['Current price (₹)'] ? iso(today()) : '' });
+    S.addTab = 'txn';
+    afterSave('Asset saved');
+  });
+
+  const fc = $('#f-cfg');
+  if (fc) fc.addEventListener('submit', async e => {
+    e.preventDefault();
+    const o = formObj(fc), url = o.url.trim(), token = o.token.trim();
+    if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return showErr('The link should start with https://script.google.com/ and end with /exec.');
+    if (!token) return showErr('Enter the token.');
+    S.cfg = { url, token }; save(KEY.cfg, S.cfg);
+    showErr('');
+    try { await call({ action: 'ping' }); } catch (err) { return showErr(err.message); }
+    await sync({ toast: 'Connected' });
+    location.hash = '#home';
+  });
+
+  const bs = $('#b-sync'); if (bs) bs.addEventListener('click', () => sync({ toast: 'Synced' }));
+  const bp = $('#b-prices'); if (bp) bp.addEventListener('click', () => sync({ refreshPrices: true, toast: 'Prices updated' }));
+  document.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
+    if (!confirm('Remove this entry? It has not reached your Sheet yet.')) return;
+    S.pending = S.pending.filter(p => p.id !== b.dataset.del); save(KEY.pending, S.pending); render();
+  }));
+  const bw = $('#b-wipe');
+  if (bw) bw.addEventListener('click', () => {
+    const extra = S.pending.length ? ` ${S.pending.length} unsynced entries will be lost.` : '';
+    if (!confirm('Remove all data and settings from this device?' + extra)) return;
+    Object.values(KEY).forEach(k => localStorage.removeItem(k));
+    S.cfg = { url: '', token: '' }; S.data = null; S.pending = []; S.lastSync = null;
+    location.hash = '#settings'; render();
+  });
+}
+
+$('#status').addEventListener('click', () => {
+  if (!S.cfg.url) location.hash = '#settings'; else sync({ toast: 'Synced' });
+});
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+window.addEventListener('online', () => sync());
+window.addEventListener('offline', renderStatus);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (!S.lastSync || Date.now() - S.lastSync > 5 * 60e3)) sync();
+});
+setInterval(renderStatus, 60e3);
+
+render();
+sync();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
