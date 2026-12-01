@@ -1,7 +1,7 @@
 // Keeps the app usable offline. Your data is stored separately in the browser, not here.
-const CACHE = 'investments-v1';
+const CACHE = 'investments-v3';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png',
-               './icon-maskable-512.png', './apple-touch-icon.png'];
+               './icon-maskable-512.png', './apple-touch-icon.png', './importers.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -20,7 +20,7 @@ self.addEventListener('fetch', e => {
   if (url.hostname.endsWith('google.com') || url.hostname.endsWith('googleusercontent.com')) return;
 
   // Fonts: use the saved copy, refresh in the background.
-  if (url.hostname.includes('fonts.g')) {
+  if (url.hostname.includes('fonts.g') || url.hostname === 'cdnjs.cloudflare.com') {
     e.respondWith(caches.open(CACHE).then(async c => {
       const hit = await c.match(e.request);
       const net = fetch(e.request).then(r => { c.put(e.request, r.clone()); return r; }).catch(() => hit);

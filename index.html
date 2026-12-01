@@ -150,8 +150,8 @@ input, select {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--card);
   border-top: 1px solid var(--rule); padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-.tabs div { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
-.tabs a { text-align: center; padding: 12px 4px 14px; text-decoration: none; color: var(--muted); font-size: 13px; font-weight: 500; }
+.tabs div { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
+.tabs a { text-align: center; padding: 12px 2px 14px; text-decoration: none; color: var(--muted); font-size: 13px; font-weight: 500; }
 .tabs a[aria-current="page"] { color: var(--teal); box-shadow: inset 0 2px 0 var(--teal); }
 
 .toast {
@@ -160,6 +160,10 @@ input, select {
   z-index: 20; max-width: 90vw; opacity: 0; transition: opacity .2s; pointer-events: none;
 }
 .toast.show { opacity: 1; }
+.due-over { color: var(--loss); font-weight: 500; }
+.sched { font-size: 14px; }
+.sched .row { padding: 9px 16px; }
+textarea { width: 100%; }
 svg.chart { width: 100%; height: auto; display: block; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -173,10 +177,11 @@ svg.chart { width: 100%; height: auto; display: block; }
   <main id="view"></main>
 </div>
 <nav class="tabs" aria-label="Sections"><div>
-  <a href="#home">Home</a><a href="#goals">Goals</a><a href="#add">Add</a><a href="#settings">Settings</a>
+  <a href="#home">Home</a><a href="#goals">Goals</a><a href="#owed">Owed</a><a href="#add">Add</a><a href="#settings">Settings</a>
 </div></nav>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="importers.js"></script>
 <script>
 /* ================= Storage ================= */
 const KEY = { cfg: 'fi.cfg', data: 'fi.data', pending: 'fi.pending', sync: 'fi.lastSync' };
@@ -265,29 +270,58 @@ function model() {
   const accById = Object.fromEntries(accounts.map(a => [a['Account ID'], a]));
   const assetById = Object.fromEntries(assets.map(a => [a['Asset ID'], a]));
 
-  // Positions per account and asset
+  // Positions per account and asset, costed first in, first out
+  const typeOrder = t => t === 'Buy' ? 0 : 1;
+  const sorted = txns.map((x, i) => ({ x, i, d: parseDate(x['Date']) })).filter(o => o.d)
+    .sort((a, b) => (a.d - b.d) || (typeOrder(a.x['Type']) - typeOrder(b.x['Type'])) || (a.i - b.i));
   const pos = {};
-  txns.forEach(x => {
+  sorted.forEach(({ x, d }) => {
     const k = x['Account ID'] + '|' + x['Asset ID'];
-    const p = pos[k] || (pos[k] = { account: x['Account ID'], asset: x['Asset ID'], ub: 0, ab: 0, us: 0, as: 0, inc: 0 });
-    const u = num(x['Units']), a = num(x['Amount (₹)']);
-    if (x['Type'] === 'Buy') { p.ub += u; p.ab += a; }
-    else if (x['Type'] === 'Sell') { p.us += u; p.as += a; }
-    else if (x['Type'] === 'Dividend' || x['Type'] === 'Interest') { p.inc += a; }
+    const p = pos[k] || (pos[k] = { account: x['Account ID'], asset: x['Asset ID'], lots: [], ub: 0, ab: 0, us: 0, as: 0, inc: 0, prin: 0, chg: 0, realised: 0, trades: [] });
+    const u = num(x['Units']), a = num(x['Amount (₹)']), type = x['Type'];
+    if (type === 'Buy') { p.lots.push({ u, cost: a, d }); p.ub += u; p.ab += a; }
+    else if (type === 'Sell') {
+      p.us += u; p.as += a;
+      let rem = u, cost = 0, dayUnits = 0;
+      while (rem > 1e-9 && p.lots.length) {
+        const lot = p.lots[0], take = Math.min(rem, lot.u), c = lot.u ? lot.cost * take / lot.u : 0;
+        cost += c; dayUnits += take * (d - lot.d) / DAY;
+        lot.u -= take; lot.cost -= c; rem -= take;
+        if (lot.u <= 1e-9) p.lots.shift();
+      }
+      const matched = u - rem;
+      p.realised += a - cost;
+      p.trades.push({ d, units: u, sell: a, cost, pnl: a - cost, days: matched ? dayUnits / matched : 0, intraday: /intraday/i.test(x['Notes'] || '') });
+    }
+    else if (type === 'Dividend' || type === 'Interest') p.inc += a;
+    else if (type === 'Principal') p.prin += a;
+    else if (type === 'Charges') p.chg += a;
   });
   const positions = Object.values(pos).map(p => {
     const as = assetById[p.asset] || {};
-    const avg = p.ub ? p.ab / p.ub : 0;
-    const held = p.ub - p.us;
+    const type = as['Type'] || 'Other';
+    let held = p.lots.reduce((s, l) => s + l.u, 0), costHeld = p.lots.reduce((s, l) => s + l.cost, 0);
     const price = num(as['Current price (₹)']);
-    const cost = held * avg, value = held * price;
+    let value, cost, realised = p.realised, matured = false;
+    if (type === 'Bond') {
+      value = Math.max(0, held * price - p.prin);
+      cost = costHeld - p.prin;
+      if (value < 1) { matured = true; realised += -cost; cost = 0; value = 0; held = 0; }
+    } else { value = held * price; cost = costHeld; }
     const owner = (accById[p.account] || {})['Owner'] || 'Unassigned';
     return Object.assign(p, {
-      name: as['Name'] || p.asset, type: as['Type'] || 'Other', owner, held, avg, price, cost, value,
-      unreal: value - cost, unrealPct: cost ? (value - cost) / cost : 0, realised: p.as - p.us * avg,
-      priceDate: parseDate(as['Price updated on']), noPrice: held > 0 && !price,
+      name: as['Name'] || p.asset, type, owner, held, avg: held ? costHeld / held : 0, price, cost, value, matured,
+      unreal: value - cost, unrealPct: cost > 0 ? (value - cost) / cost : 0, realised,
+      maturity: parseDate(as['Bond maturity date']), coupon: num(as['Bond coupon rate']),
+      priceDate: parseDate(as['Price updated on']), noPrice: held > 1e-9 && !price && type !== 'Bond',
+      charges: p.asset === 'CHARGES',
     });
   });
+
+  // Upcoming bond payouts
+  const schedule = (D['Bond Schedule'] || []).map(r => ({ d: parseDate(r['Date']), asset: r['Asset ID'],
+    principal: num(r['Principal (₹)']), interest: num(r['Interest before TDS (₹)']) }))
+    .filter(r => r.d && r.d >= t).sort((a, b) => a.d - b.d);
 
   // Per owner
   const ownerNames = [...new Set(accounts.map(a => a['Owner']).filter(Boolean))];
@@ -298,7 +332,7 @@ function model() {
     const flows = txns.filter(x => accIds.includes(x['Account ID'])).map(x => {
       const a = num(x['Amount (₹)']), d = parseDate(x['Date']);
       if (!d) return null;
-      return { d, a: x['Type'] === 'Buy' ? -a : a };
+      return { d, a: (x['Type'] === 'Buy' || x['Type'] === 'Charges') ? -a : a };
     }).filter(Boolean);
     const value = sum('value');
     const first = flows.length ? new Date(Math.min(...flows.map(f => f.d))) : null;
@@ -306,10 +340,13 @@ function model() {
     if (first && (t - first) / DAY >= 30) rate = xirr([...flows, { d: t, a: value }]);
     const byType = {};
     ps.filter(p => p.value > 0).forEach(p => { byType[p.type] = (byType[p.type] || 0) + p.value; });
+    const heldAssets = new Set(ps.filter(p => p.held > 1e-9).map(p => p.asset));
     return {
-      name, accounts: accIds, positions: ps.filter(p => p.held > 1e-9 || p.realised || p.inc).sort((a, b) => b.value - a.value),
-      value, cost: sum('cost'), unreal: sum('unreal'), realised: sum('realised'), income: sum('inc'),
+      name, accounts: accIds, positions: ps.filter(p => p.held > 1e-9 && !p.charges).sort((a, b) => b.value - a.value),
+      closed: ps.filter(p => p.held <= 1e-9 && !p.charges),
+      value, cost: sum('cost'), unreal: sum('unreal'), realised: sum('realised'), income: sum('inc'), charges: sum('chg'),
       invested: sum('ab'), xirr: rate, first, byType, missingPrices: ps.filter(p => p.noPrice).length,
+      schedule: schedule.filter(r => heldAssets.has(r.asset)).map(r => Object.assign({ name: (assetById[r.asset] || {})['Name'] || r.asset }, r)),
     };
   });
 
@@ -354,6 +391,7 @@ function model() {
     };
   });
 
+  const owed = owedModel(D, pend, t);
   const me = owners.find(o => o.name === 'Me');
   const owedByMe = capital.filter(c => c.accountOwner === 'Me').reduce((s, c) => s + c.owed, 0);
   return {
@@ -364,7 +402,71 @@ function model() {
     },
     me, owedByMe, netEquity: me ? me.value - owedByMe : -owedByMe,
     earmarked: goals.filter(g => !g.bought).reduce((s, g) => s + g.saved, 0),
+    owed,
     snapshots: (D.Snapshots || []).filter(s => /^\d{4}-\d{2}$/.test(String(s['Month']))),
+  };
+}
+
+const SOON_DAYS = 7;
+function withDay(d, day) {
+  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  return new Date(d.getFullYear(), d.getMonth(), Math.min(day, last));
+}
+// Money owed to you. Payments clear the oldest instalment first, same as the Sheet's reminder email.
+function owedModel(D, pend, t) {
+  const cards = [...(D.Cards || []), ...pend('Cards')];
+  const cardById = Object.fromEntries(cards.map(c => [c['Card ID'], c]));
+  const receipts = [...(D.Receipts || []), ...pend('Receipts')];
+  const list = [...(D.Receivables || []), ...pend('Receivables')].map(a => {
+    const id = a['Arrangement ID'], card = cardById[a['Card ID']];
+    const amt = num(a['Amount per instalment (₹)']), n = Math.max(1, num(a['Instalments']) || 1);
+    const first = parseDate(a['First due date']);
+    if (!first || !amt) return null;
+    const dueDay = card ? num(card['Payment due day']) : 0;
+    const lead = card ? num(card['Collect days before due']) : 0;
+    const paid = receipts.filter(r => r['Arrangement ID'] === id);
+    const received = paid.reduce((s, r) => s + num(r['Amount (₹)']), 0);
+    let cum = 0;
+    const insts = [];
+    for (let i = 0; i < n; i++) {
+      const m = addMonths(first, i), due = dueDay ? withDay(m, dueDay) : m;
+      const collect = new Date(due.getTime() - lead * DAY);
+      const covered = Math.max(0, Math.min(amt, received - cum));
+      cum += amt;
+      const open = amt - covered;
+      insts.push({ i: i + 1, due, collect, amt, covered, open,
+        state: open <= 0 ? 'Paid' : collect < t ? 'Overdue' : covered > 0 ? 'Part paid' : 'Upcoming' });
+    }
+    const total = amt * n, remaining = Math.max(0, total - received);
+    const overdue = insts.filter(x => x.state === 'Overdue').reduce((s, x) => s + x.open, 0);
+    const next = insts.find(x => x.open > 0 && x.collect >= t) || null;
+    const closedOn = parseDate(a['Closed on']);
+    const cardEmi = num(a['Card EMI (₹)']) || null;
+    return {
+      id, person: a['Person'] || id, purpose: a['Purpose'] || '', type: a['Type'] || (n > 1 ? 'EMI' : 'One-time'),
+      cardId: a['Card ID'], card: card ? card['Card name'] : '', amt, n, total, received, remaining, overdue, next, insts,
+      paidCount: insts.filter(x => x.open <= 0).length, payments: paid,
+      gap: cardEmi ? amt - cardEmi : null, cardEmi,
+      done: !!closedOn || remaining <= 0, closedOn,
+      soon: next && (next.collect - t) / DAY <= SOON_DAYS ? next.open : 0,
+    };
+  }).filter(Boolean);
+  const active = list.filter(a => !a.done);
+  // Next bill per card, with what to collect for it
+  const bills = cards.map(c => {
+    const items = active.filter(a => a.cardId === c['Card ID']).map(a => ({ a, amount: a.overdue + (a.next ? a.next.open : 0), due: a.next ? a.next.due : null }))
+      .filter(x => x.amount > 0);
+    if (!items.length) return null;
+    const dues = items.map(x => x.due).filter(Boolean);
+    const due = dues.length ? new Date(Math.min(...dues)) : null;
+    return { card: c['Card name'], due, collectBy: due ? new Date(due.getTime() - num(c['Collect days before due']) * DAY) : null,
+      amount: items.reduce((s, x) => s + x.amount, 0), people: items.length };
+  }).filter(Boolean).sort((a, b) => (a.due || 0) - (b.due || 0));
+  return {
+    cards, list, active, done: list.filter(a => a.done), bills,
+    overdue: active.reduce((s, a) => s + a.overdue, 0),
+    soon: active.reduce((s, a) => s + a.soon, 0),
+    outstanding: active.reduce((s, a) => s + a.remaining, 0),
   };
 }
 
@@ -393,15 +495,20 @@ async function sync(opts = {}) {
   S.syncing = true; S.error = ''; renderStatus();
   try {
     // Send waiting entries first, one request per tab.
-    const order = ['Assets', 'Transactions', 'Goal Adjustments'];
+    const order = ['Accounts', 'Assets', 'Transactions', 'Bond Schedule', 'Goal Adjustments', 'Cards', 'Receivables', 'Receipts'];
+    const total = S.pending.length; let done = 0;
     for (const sheet of order) {
-      const items = S.pending.filter(p => p.sheet === sheet);
-      if (!items.length) continue;
-      await call(null, { action: 'add', sheet, rows: items.map(p => p.row) });
-      const sent = new Set(items.map(p => p.id));
-      S.pending = S.pending.filter(p => !sent.has(p.id));
-      save(KEY.pending, S.pending);
+      let items;
+      while ((items = S.pending.filter(p => p.sheet === sheet).slice(0, 400)).length) {
+        if (total > 50) { S.syncNote = `Sending ${done.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}`; renderStatus(); }
+        await call(null, { action: 'add', sheet, rows: items.map(p => p.row) });
+        const sent = new Set(items.map(p => p.id));
+        S.pending = S.pending.filter(p => !sent.has(p.id));
+        save(KEY.pending, S.pending);
+        done += items.length;
+      }
     }
+    S.syncNote = '';
     if (opts.refreshPrices) await call(null, { action: 'refresh' });
     const res = await call({ action: 'data' });
     S.data = res.data; S.lastSync = Date.now();
@@ -411,12 +518,14 @@ async function sync(opts = {}) {
     S.error = e.message === 'Failed to fetch' ? 'Could not reach your Sheet. Check your connection.' : e.message;
     if (opts.toast) toast(S.error);
   } finally {
-    S.syncing = false; render();
+    S.syncing = false; S.syncNote = ''; render();
   }
 }
 
-function queue(sheet, row) {
-  S.pending.push({ id: uid(), sheet, row, at: Date.now() });
+function queue(sheet, row) { queueMany(sheet, [row]); }
+function queueMany(sheet, rows) {
+  const at = Date.now();
+  rows.forEach(row => S.pending.push({ id: uid(), sheet, row, at }));
   save(KEY.pending, S.pending);
 }
 
@@ -432,7 +541,7 @@ function renderStatus() {
   const el = $('#status'); el.className = 'status';
   const n = S.pending.length;
   if (!S.cfg.url || !S.cfg.token) { el.textContent = 'Set up connection'; el.classList.add('warn'); return; }
-  if (S.syncing) { el.textContent = 'Syncing'; el.classList.add('busy'); return; }
+  if (S.syncing) { el.textContent = S.syncNote || 'Syncing'; el.classList.add('busy'); return; }
   if (!navigator.onLine) { el.textContent = n ? `Offline, ${n} waiting` : (S.lastSync ? `Offline, saved ${ago(S.lastSync)}` : 'Offline'); el.classList.add('warn'); return; }
   if (S.error) { el.textContent = 'Sync failed, tap to retry'; el.classList.add('warn'); return; }
   if (n) { el.textContent = `${n} waiting to sync`; el.classList.add('warn'); return; }
@@ -497,6 +606,13 @@ function viewHome(M) {
       <span class="name">${active.length === 1 ? esc(active[0].name) : active.length + ' goals'}</span><span class="amt">${money(M.earmarked)}</span>
       <span class="meta">Kept separate from investments</span><span class="meta2"></span></a></div>`;
   }
+  const O = M.owed;
+  if (O.active.length) {
+    const now = O.overdue + O.soon;
+    html += `<h2>Money owed to you</h2><div class="ledger"><a class="row" href="#owed">
+      <span class="name">${now ? 'To collect this week' : 'Outstanding'}</span><span class="amt ${O.overdue ? 'due-over' : ''}">${money(now || O.outstanding)}</span>
+      <span class="meta">${O.overdue ? `${money(O.overdue)} overdue` : `${O.active.length} ${O.active.length === 1 ? 'person' : 'people'}, ${money(O.outstanding)} in total`}</span><span class="meta2"></span></a></div>`;
+  }
   if (M.snapshots.length >= 2) html += `<h2>Month-end history</h2><div class="ledger" style="padding:14px 16px">${historyChart(M.snapshots)}</div>`;
   const missing = M.owners.reduce((s, o) => s + o.missingPrices, 0);
   if (missing) html += `<p class="hint" style="margin-top:16px">${missing} holding${missing > 1 ? 's have' : ' has'} no current price, so ${missing > 1 ? 'they count' : 'it counts'} as zero. Add a price source in the Assets tab.</p>`;
@@ -519,6 +635,8 @@ function historyChart(snaps) {
   </svg>`;
 }
 
+const TYPE_GROUPS = [['Stock', 'Stocks'], ['ETF', 'ETFs'], ['Mutual fund', 'Mutual funds'], ['Bond', 'Bonds'], ['Gold', 'Gold'], ['Crypto', 'Crypto'], ['Real estate', 'Real estate'], ['Other', 'Other']];
+
 function viewOwner(M, slug) {
   const o = M.owners.find(x => ownerSlug(x.name) === slug);
   if (!o) return viewHome(M);
@@ -528,27 +646,114 @@ function viewOwner(M, slug) {
     <div class="sub"><span>Invested <b>${money(o.cost)}</b></span><span>Unrealised <b class="${tone(o.unreal)}">${signed(o.unreal)}</b></span></div></section>
     <div class="stats">
       <div class="stat"><div class="k">Annual return (XIRR)</div><div class="v ${tone(o.xirr)}">${o.xirr == null ? '–' : pct(o.xirr)}</div></div>
-      <div class="stat"><div class="k">Unrealised gain</div><div class="v ${tone(o.unreal)}">${pct(o.cost ? o.unreal / o.cost : 0)}</div></div>
       <div class="stat"><div class="k">Realised gain</div><div class="v ${tone(o.realised)}">${signed(o.realised)}</div></div>
+      ${o.charges ? `<div class="stat"><div class="k">Brokerage and charges</div><div class="v loss">−${money(o.charges)}</div></div>` : ''}
       <div class="stat"><div class="k">Dividends and interest</div><div class="v">${money(o.income)}</div></div>
     </div>`;
   if (o.name === 'Me' && M.owedByMe) {
     html += `<div class="note" style="margin-top:14px">This account also holds capital you owe <strong>${money(M.owedByMe)}</strong> on today. After that, your own share is <strong class="${tone(M.netEquity)}">${money(M.netEquity)}</strong>.</div>`;
   }
+  const trades = o.closed.concat(o.positions).some(p => p.trades.length && (p.type === 'Stock' || p.type === 'ETF'));
+  if (trades) html += `<div class="btns" style="margin-top:14px"><a class="btn ghost" href="#t-${slug.slice(2)}">Closed trades and trading results</a></div>`;
   const types = Object.entries(o.byType).sort((a, b) => b[1] - a[1]);
   if (types.length) html += `<h2>By asset type</h2>` + stackBar(types.map(([k, v]) => ({ k, v })));
-  html += `<h2>Holdings</h2><div class="ledger">`;
-  if (!o.positions.length) {
-    html += `<div class="empty"><p>No holdings yet. Record a purchase to see it here.</p><a class="btn" href="#add">Add a purchase</a></div>`;
+  const soon = o.schedule.filter(r => (r.d - today()) / DAY <= 45);
+  if (soon.length) {
+    html += `<h2>Bond payouts in the next 45 days</h2><div class="ledger">${soon.map(r => `<div class="row"><span class="name">${esc(r.name)}</span>
+      <span class="amt">${money(r.principal + r.interest)}</span><span class="meta">${fmtDate(r.d)}</span>
+      <span class="meta2">${r.principal ? `${money(r.principal)} principal` : 'Interest'}</span></div>`).join('')}</div>`;
   }
-  o.positions.forEach(p => {
-    const sold = p.held <= 1e-9;
-    html += `<div class="row"><span class="name">${esc(p.name)}</span>
-      <span class="amt">${sold ? 'Sold' : money(p.value)}</span>
-      <span class="meta">${esc(p.type)}, ${NUM.format(p.held)} units${p.noPrice ? ', no price yet' : ''}</span>
-      <span class="meta2 ${tone(sold ? p.realised : p.unreal)}">${sold ? signed(p.realised) : pct(p.unrealPct)}</span></div>`;
+  if (!o.positions.length) {
+    html += `<h2>Holdings</h2><div class="ledger"><div class="empty"><p>No holdings yet. Record a purchase or import a statement.</p><a class="btn" href="#add">Add or import</a></div></div>`;
+  }
+  TYPE_GROUPS.forEach(([type, label]) => {
+    const ps = o.positions.filter(p => (p.type || 'Other') === type || (type === 'Other' && !TYPE_GROUPS.some(g => g[0] === p.type)));
+    if (!ps.length) return;
+    const total = ps.reduce((s, p) => s + p.value, 0);
+    html += `<h2>${label} <span style="font-weight:400">${money(total)}</span></h2><div class="ledger">`;
+    ps.forEach(p => {
+      const meta = p.type === 'Bond'
+        ? `${p.coupon ? (p.coupon * 100).toFixed(2).replace(/\.?0+$/, '') + '%, ' : ''}matures ${fmtDate(p.maturity)}${p.prin ? `, ${money(p.prin)} principal back` : ''}`
+        : `${NUM.format(p.held)} units${p.noPrice ? ', no price yet' : ''}`;
+      html += `<div class="row"><span class="name">${esc(p.name)}</span><span class="amt">${money(p.value)}</span>
+        <span class="meta">${meta}</span>
+        <span class="meta2 ${tone(p.type === 'Bond' ? p.inc : p.unreal)}">${p.type === 'Bond' ? money(p.inc) + ' interest' : pct(p.unrealPct)}</span></div>`;
+    });
+    html += `</div>`;
   });
-  return html + `</div>`;
+  const matured = o.closed.filter(p => p.matured);
+  if (matured.length) html += `<p class="hint" style="margin-top:12px">Matured bonds: ${matured.map(p => esc(p.name)).join(', ')}.</p>`;
+  return html;
+}
+
+function fyStart(d) { return new Date(d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1, 3, 1); }
+
+function viewTrades(M, route) {
+  const slug = 'o-' + route.slice(2);
+  const o = M.owners.find(x => ownerSlug(x.name) === slug);
+  if (!o) return viewHome(M);
+  const t = today();
+  const periods = { '3m': ['Last 3 months', addMonths(t, -3)], 'fy': ['This financial year', fyStart(t)], '12m': ['Last 12 months', addMonths(t, -12)], 'all': ['All time', new Date(1990, 0, 1)] };
+  const per = periods[S.tradePeriod] ? S.tradePeriod : 'fy';
+  const from = periods[per][1];
+  const ps = o.closed.concat(o.positions).filter(p => p.type === 'Stock' || p.type === 'ETF');
+  const all = [];
+  ps.forEach(p => p.trades.forEach(tr => all.push(Object.assign({ name: p.name }, tr))));
+  const list = all.filter(x => x.d >= from).sort((a, b) => b.d - a.d);
+  // Charges are reported as period totals, so spread them by turnover
+  const turnover = (since) => M.positions.filter(p => p.owner === o.name && (p.type === 'Stock' || p.type === 'ETF'))
+    .reduce((s, p) => s + p.trades.filter(x => x.d >= since).reduce((a, x) => a + x.sell + x.cost, 0), 0);
+  const allTurn = turnover(new Date(1990, 0, 1));
+  const charges = allTurn ? o.charges * turnover(from) / allTurn : 0;
+  const pnl = list.reduce((s, x) => s + x.pnl, 0), wins = list.filter(x => x.pnl > 0).length;
+  const avgDays = list.length ? list.reduce((s, x) => s + x.days, 0) / list.length : 0;
+  const net = pnl - charges;
+
+  let html = `<a class="back" href="#${slug}">Back to portfolio</a>
+    <section class="hero"><div class="label">Trading result after charges, ${periods[per][0].toLowerCase()}</div>
+    <div class="big ${tone(net)}">${signed(net)}</div>
+    <div class="sub"><span>Realised <b class="${tone(pnl)}">${signed(pnl)}</b></span><span>Charges <b>${per === 'all' ? '' : '≈ '}${money(charges)}</b></span></div></section>
+    <div class="seg" role="group" aria-label="Period">${Object.entries(periods).map(([k, v]) => `<button type="button" data-period="${k}" aria-pressed="${k === per}">${v[0].replace('This financial year', 'This FY').replace('Last ', '')}</button>`).join('')}</div>
+    <div class="stats" style="margin-top:14px">
+      <div class="stat"><div class="k">Closed trades</div><div class="v">${list.length}</div></div>
+      <div class="stat"><div class="k">Win rate</div><div class="v">${list.length ? Math.round(wins / list.length * 100) + '%' : '–'}</div></div>
+      <div class="stat"><div class="k">Average holding</div><div class="v">${list.length ? Math.round(avgDays) + ' days' : '–'}</div></div>
+      <div class="stat"><div class="k">Charges as share of profit</div><div class="v">${pnl > 0 ? Math.round(charges / pnl * 100) + '%' : '–'}</div></div>
+    </div>`;
+  if (!list.length) return html + `<div class="ledger" style="margin-top:14px"><div class="empty"><p>No closed trades in this period.</p></div></div>`;
+
+  // Results by how long positions were held
+  const buckets = [['Same day', 0, 0.5], ['Up to a week', 0.5, 7.5], ['1 to 4 weeks', 7.5, 30.5], ['1 to 3 months', 30.5, 91], ['3 to 12 months', 91, 365.5], ['Over a year', 365.5, 1e9]];
+  html += `<h2>By holding period</h2><div class="ledger">${buckets.map(([label, lo, hi]) => {
+    const b = list.filter(x => x.days >= lo && x.days < hi); if (!b.length) return '';
+    const bp = b.reduce((s, x) => s + x.pnl, 0), bw = b.filter(x => x.pnl > 0).length;
+    return `<div class="row"><span class="name">${label}</span><span class="amt ${tone(bp)}">${signed(bp)}</span>
+      <span class="meta">${b.length} trade${b.length === 1 ? '' : 's'}, ${Math.round(bw / b.length * 100)}% profitable</span><span class="meta2"></span></div>`;
+  }).join('')}</div>`;
+
+  // Monthly realised profit, last 12 months
+  const months = [];
+  for (let i = 11; i >= 0; i--) { const m = addMonths(new Date(t.getFullYear(), t.getMonth(), 1), -i); months.push({ m, v: 0 }); }
+  all.forEach(x => { const mm = months.find(m => m.m.getFullYear() === x.d.getFullYear() && m.m.getMonth() === x.d.getMonth()); if (mm) mm.v += x.pnl; });
+  const W = 400, H = 150, maxAbs = Math.max(1, ...months.map(m => Math.abs(m.v))), bw = W / 12, mid = H / 2;
+  html += `<h2>Realised profit by month</h2><div class="ledger" style="padding:14px 16px"><svg class="chart" viewBox="0 0 ${W} ${H + 18}" role="img" aria-label="Realised profit for each of the last 12 months">
+    <line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="var(--rule)"/>
+    ${months.map((m, i) => { const h = Math.abs(m.v) / maxAbs * (mid - 6); return `<rect x="${i * bw + 4}" width="${bw - 8}" y="${m.v >= 0 ? mid - h : mid}" height="${Math.max(h, 0.5)}" rx="2" fill="${m.v >= 0 ? 'var(--gain)' : 'var(--loss)'}"><title>${fmtMonth(m.m)}: ${signed(m.v)}</title></rect>
+      <text x="${i * bw + bw / 2}" y="${H + 14}" font-size="10" text-anchor="middle" fill="var(--muted)">${m.m.toLocaleDateString('en-IN', { month: 'short' }).slice(0, 3)}</text>`; }).join('')}
+  </svg></div>`;
+
+  const sortedByPnl = [...list].sort((a, b) => b.pnl - a.pnl);
+  html += `<h2>Best and worst</h2><div class="ledger">${[sortedByPnl[0], sortedByPnl[sortedByPnl.length - 1]].filter((x, i, arr) => x && arr.indexOf(x) === i).map(tradeRow).join('')}</div>`;
+  html += `<h2>Recent closed trades</h2><div class="ledger">${list.slice(0, 40).map(tradeRow).join('')}</div>`;
+  if (list.length > 40) html += `<p class="hint" style="margin-top:8px">Showing the latest 40 of ${list.length}.</p>`;
+  return html + `<p class="hint" style="margin-top:12px">Profit is matched first in, first out, the same way capital gains are worked out. Charges come as totals from your statements and are spread across trades by value.</p>`;
+}
+
+function tradeRow(x) {
+  const ret = x.cost > 0 ? x.pnl / x.cost : null;
+  return `<div class="row"><span class="name">${esc(x.name)}</span><span class="amt ${tone(x.pnl)}">${signed(x.pnl)}</span>
+    <span class="meta">Sold ${fmtDate(x.d)}, ${NUM.format(x.units)} units, ${x.intraday ? 'intraday' : Math.round(x.days) + ' days'}</span>
+    <span class="meta2 ${tone(x.pnl)}">${ret == null ? '' : pct(ret)}</span></div>`;
 }
 
 function viewCapital(M, id) {
@@ -611,13 +816,237 @@ function viewGoals(M) {
   return html + `<p class="hint" style="margin-top:12px">To add a goal or mark one as bought, edit the Goals tab in your Sheet, then sync.</p>`;
 }
 
+function viewOwed(M) {
+  if (!S.data) return firstRun();
+  const O = M.owed, now = O.overdue + O.soon;
+  let html = `<section class="hero"><div class="label">To collect in the next ${SOON_DAYS} days</div><div class="big">${money(now)}</div>
+    <div class="sub">${O.overdue ? `<span><b class="loss">${money(O.overdue)}</b> overdue</span>` : ''}<span>Outstanding overall <b>${money(O.outstanding)}</b></span></div></section>`;
+  if (!O.list.length) {
+    return html + `<div class="ledger"><div class="empty"><p>${O.cards.length ? 'Add the first person who owes you money.' : 'Start by adding the credit card you use for others, then add who owes you what.'}</p>
+      <div class="btns">${O.cards.length ? '' : '<a class="btn" href="#card-new">Add a card</a>'}<a class="btn ${O.cards.length ? '' : 'ghost'}" href="#owed-new">Add someone who owes you</a></div></div></div>`;
+  }
+  if (O.bills.length) {
+    html += `<h2>Upcoming card bills</h2><div class="ledger">${O.bills.map(b => `<div class="row"><span class="name">${esc(b.card)}</span>
+      <span class="amt">${money(b.amount)}</span><span class="meta">${b.due ? `Bill due ${fmtDate(b.due)}, collect by ${fmtDate(b.collectBy)}` : 'Overdue amounts'}</span>
+      <span class="meta2">${b.people} ${b.people === 1 ? 'person' : 'people'}</span></div>`).join('')}</div>`;
+  }
+  html += `<h2>Who owes you</h2><div class="ledger">`;
+  const order = [...O.active].sort((a, b) => (b.overdue - a.overdue) || ((a.next ? a.next.collect : Infinity) - (b.next ? b.next.collect : Infinity)));
+  order.forEach(a => {
+    const nextTxt = a.next ? `next ${money(a.next.open)} by ${fmtDate(a.next.collect)}` : 'no more instalments scheduled';
+    html += `<a class="row" href="#r-${esc(a.id)}"><span class="name">${esc(a.person)}</span>
+      <span class="amt ${a.overdue ? 'due-over' : ''}">${money(a.overdue + (a.next ? a.next.open : 0))}</span>
+      <span class="meta">${esc(a.purpose)}${a.n > 1 ? `, ${a.paidCount} of ${a.n} paid` : ''}, ${nextTxt}</span>
+      <span class="meta2 ${a.overdue ? 'loss' : ''}">${a.overdue ? money(a.overdue) + ' overdue' : ''}</span></a>`;
+  });
+  html += `</div><div class="btns" style="margin-top:14px"><a class="btn" href="#owed-new">Add someone who owes you</a><a class="btn ghost" href="#card-new">Add a card</a></div>`;
+  if (O.done.length) {
+    html += `<h2>Settled</h2><div class="ledger">${O.done.map(a => `<a class="row" href="#r-${esc(a.id)}"><span class="name">${esc(a.person)}</span>
+      <span class="amt">${money(a.received)}</span><span class="meta">${esc(a.purpose)}</span><span class="meta2">${a.closedOn ? 'Closed ' + fmtDate(a.closedOn) : 'Fully paid'}</span></a>`).join('')}</div>`;
+  }
+  return html + `<p class="hint" style="margin-top:12px">Your Sheet emails you when a payment is overdue or due in the next 3 days.</p>`;
+}
+
+function viewReceivable(M, route) {
+  const a = M.owed.list.find(x => 'r-' + x.id === route);
+  if (!a) return viewOwed(M);
+  const suggest = a.overdue + (a.next ? a.next.open : 0);
+  let html = `<a class="back" href="#owed">Back to owed</a>
+    <section class="hero"><div class="label">${esc(a.person)} owes you</div><div class="big">${money(a.remaining)}</div>
+    <div class="sub"><span>${esc(a.purpose)}</span>${a.card ? `<span>On <b>${esc(a.card)}</b></span>` : ''}<span>Received <b>${money(a.received)}</b> of ${money(a.total)}</span></div></section>`;
+  if (a.gap != null && Math.abs(a.gap) >= 1) {
+    html += `<div class="note">${a.gap < 0 ? `They pay ${money(a.amt)} a month against a card EMI of ${money(a.cardEmi)}, so you cover <strong>${money(-a.gap)}</strong> each month.`
+      : `They pay ${money(a.amt)} a month against a card EMI of ${money(a.cardEmi)}, which is <strong>${money(a.gap)}</strong> more than the EMI.`}</div>`;
+  }
+  if (!a.done) {
+    html += `<h2>Record a payment</h2><form id="f-rcpt" novalidate data-id="${esc(a.id)}">
+      <div class="two"><label>Amount received (₹)<input type="number" name="amount" step="any" min="0" inputmode="decimal" value="${suggest ? Math.round(suggest) : ''}"></label>
+      <label>Date<input type="date" name="Date" value="${iso(today())}"></label></div>
+      <label>Note<input type="text" name="Note" placeholder="Optional, for example paid by UPI"></label>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save payment</button></div></form>`;
+  }
+  html += `<h2>Schedule</h2><div class="ledger sched">${a.insts.map(x => `<div class="row">
+    <span class="name">${a.n > 1 ? 'Instalment ' + x.i : 'Payment'}</span><span class="amt">${money(x.amt)}</span>
+    <span class="meta">Collect by ${fmtDate(x.collect)}${a.card ? `, card bill ${fmtDate(x.due)}` : ''}</span>
+    <span class="meta2 ${x.state === 'Overdue' ? 'loss' : x.state === 'Paid' ? 'gain' : ''}">${x.state === 'Part paid' || (x.state === 'Overdue' && x.covered) ? `${x.state}, ${money(x.open)} left` : x.state}</span></div>`).join('')}</div>`;
+  if (a.payments.length) {
+    html += `<h2>Payments received</h2><div class="ledger">${a.payments.slice().sort((p, q) => String(q['Date']).localeCompare(String(p['Date']))).map(p => `<div class="row">
+      <span class="name">${fmtDate(parseDate(p['Date']))}</span><span class="amt">${money(num(p['Amount (₹)']))}</span>
+      <span class="meta">${esc(p['Note'] || '')}${p._pending ? ' Waiting to sync' : ''}</span><span class="meta2"></span></div>`).join('')}</div>`;
+  }
+  return html + `<p class="hint" style="margin-top:12px">To close this early or fix a payment, edit the Receivables or Receipts tab in your Sheet.</p>`;
+}
+
+/* ================= Import ================= */
+const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  return new Promise((ok, fail) => {
+    const sc = document.createElement('script'); sc.src = XLSX_URL;
+    sc.onload = () => ok(window.XLSX); sc.onerror = () => fail(new Error('Could not load the spreadsheet reader. Connect to the internet once, then try again.'));
+    document.head.appendChild(sc);
+  });
+}
+
+function viewImport(M) {
+  const I = S.imp || {};
+  let html = `<div style="margin-top:14px;display:grid;gap:12px">
+    <label>Statement file<input type="file" id="imp-file" accept=".xlsx,.xls"></label>
+    <p class="hint">Supported: Groww stocks P&L report, Groww mutual fund order history, and the Wint Wealth master report. Entries already recorded are skipped, so importing an overlapping statement is safe.</p>`;
+  if (I.error) html += `<p class="err">${esc(I.error)}</p>`;
+  if (I.parsed) {
+    const P = I.parsed, plan = I.plan;
+    const accOpts = M.accounts.map(a => `<option value="${esc(a['Account ID'])}" ${a['Account ID'] === I.account ? 'selected' : ''}>${esc(a['Account name'])}</option>`).join('');
+    const newAcc = P.kind === 'wint' && !M.accounts.some(a => /wint/i.test(a['Platform'] || '')) ? `<option value="__new__" ${I.account === '__new__' ? 'selected' : ''}>New: My Wint Wealth account</option>` : '';
+    html += `<div class="ledger"><div class="row"><span class="name">${esc(P.label)}</span><span class="amt"></span>
+      <span class="meta">${P.period && P.period.from ? `${fmtDate(parseDate(P.period.from))} to ${fmtDate(parseDate(P.period.to))}` : esc(I.fileName || '')}</span><span class="meta2"></span></div>
+      <div class="row"><span class="name">New entries</span><span class="amt">${plan.txRows.length.toLocaleString('en-IN')}</span><span class="meta">${plan.skipped.toLocaleString('en-IN')} already recorded and skipped</span><span class="meta2"></span></div>
+      <div class="row"><span class="name">New assets</span><span class="amt">${plan.assetRows.length}</span><span class="meta">${P.kind === 'groww-funds' ? 'Funds are matched to AMFI after import' : P.kind === 'groww-stocks' ? 'NSE symbols are looked up for stocks you still hold' : 'Bonds valued at face value less principal repaid'}</span><span class="meta2"></span></div>
+      ${plan.schedRows.length ? `<div class="row"><span class="name">Upcoming payouts</span><span class="amt">${plan.schedRows.length}</span><span class="meta">Bond interest and principal schedule</span><span class="meta2"></span></div>` : ''}
+      </div>
+      <label>Whose account is this?<select id="imp-acc">${accOpts}${newAcc}</select></label>
+      <div class="btns"><button class="btn" type="button" id="imp-go" ${plan.txRows.length || plan.assetRows.length || plan.schedRows.length ? '' : 'disabled'}>Import ${plan.txRows.length.toLocaleString('en-IN')} entries</button></div>`;
+  }
+  if (I.result) html += I.result;
+  return html + `</div>`;
+}
+
+function planImport(P, accountId) {
+  const M = model();
+  const assets = M.assets;
+  const byIsin = {}, byName = {};
+  assets.forEach(a => { if (a['ISIN']) byIsin[String(a['ISIN']).trim()] = a; byName[String(a['Name'] || '').toLowerCase()] = a; });
+  const used = new Set(assets.map(a => a['Asset ID']));
+  const idFor = {}, assetRows = [];
+  const today0 = iso(today());
+  P.assets.forEach(a => {
+    const ex = (a.isin && byIsin[a.isin]) || byName[a.name.toLowerCase()];
+    if (ex) { idFor[a.key] = ex['Asset ID']; return; }
+    const id = slugId(a.name, used, 20); used.add(id); idFor[a.key] = id;
+    assetRows.push({ 'Asset ID': id, 'Name': a.name, 'Type': a.type, 'Price source': a.source, 'Symbol or scheme code': '', 'ISIN': a.isin || '',
+      'Current price (₹)': a.price != null ? a.price : '', 'Price updated on': a.price != null ? (a.priceDate || today0) : '',
+      'Bond coupon rate': a.coupon || '', 'Coupon frequency': a.frequency || '', 'Bond maturity date': a.maturity || '', 'Notes': a.notes || '' });
+  });
+  if (P.txns.some(t => t.asset === '__CHARGES__')) {
+    if (!assets.some(a => a['Asset ID'] === 'CHARGES') && !assetRows.some(a => a['Asset ID'] === 'CHARGES')) {
+      assetRows.push({ 'Asset ID': 'CHARGES', 'Name': 'Brokerage and charges', 'Type': 'Other', 'Price source': 'Manual', 'Current price (₹)': 0 });
+    }
+    idFor['__CHARGES__'] = 'CHARGES';
+  }
+  const D = S.data || {};
+  const allTx = [...(D.Transactions || []), ...S.pending.filter(p => p.sheet === 'Transactions').map(p => p.row)];
+  const ids = new Set(), sums = {}, counts = {};
+  allTx.forEach(x => { const e = String(x['Entry ID'] || ''); if (!e) return; ids.add(e); const base = e.split('#')[0];
+    sums[base] = (sums[base] || 0) + num(x['Units']); counts[base] = (counts[base] || 0) + 1; });
+  const txRows = []; let skipped = 0;
+  P.txns.forEach(t => {
+    const base = accountId + ':' + t.key;
+    const row = { 'Date': t.date, 'Account ID': accountId, 'Asset ID': idFor[t.asset], 'Type': t.type, 'Units': t.units, 'Amount (₹)': t.amount, 'Notes': t.notes || '', 'Entry ID': base };
+    if (t.topup) {
+      const have = sums[base] || 0;
+      if (num(t.units) > have + 1e-6) {
+        if (have > 0) { const diff = Math.round((num(t.units) - have) * 1e4) / 1e4;
+          Object.assign(row, { 'Units': diff, 'Amount (₹)': Math.round(t.amount * diff / num(t.units) * 100) / 100, 'Entry ID': base + '#' + ((counts[base] || 1) + 1) }); }
+        txRows.push(row);
+      } else skipped++;
+    } else if (ids.has(base)) skipped++;
+    else txRows.push(row);
+  });
+  const schedIds = new Set((D['Bond Schedule'] || []).map(r => r['Entry ID']).concat(S.pending.filter(p => p.sheet === 'Bond Schedule').map(p => p.row['Entry ID'])));
+  const schedRows = P.schedule.filter(r => !schedIds.has(r.key)).map(r => ({ 'Date': r.date, 'Asset ID': idFor[r.asset], 'Principal (₹)': r.principal, 'Interest before TDS (₹)': r.interest, 'Entry ID': r.key }));
+  return { assetRows, txRows, schedRows, skipped };
+}
+
+function defaultAccount(P, M) {
+  if (P.kind === 'wint') { const w = M.accounts.find(a => /wint/i.test(a['Platform'] || '')); return w ? w['Account ID'] : '__new__'; }
+  const g = M.accounts.find(a => /groww/i.test(a['Platform'] || '') && a['Owner'] === 'Me') || M.accounts[0];
+  return g ? g['Account ID'] : '';
+}
+
+async function runImport() {
+  const I = S.imp; if (!I || !I.parsed) return;
+  let acc = I.account;
+  if (acc === '__new__') {
+    acc = 'MY-WINT';
+    queue('Accounts', { 'Account ID': acc, 'Account name': 'My Wint Wealth account', 'Owner': 'Me', 'Platform': 'Wint Wealth', 'Notes': '' });
+  }
+  const plan = planImport(I.parsed, acc);
+  queueMany('Assets', plan.assetRows);
+  queueMany('Transactions', plan.txRows);
+  queueMany('Bond Schedule', plan.schedRows);
+  const n = plan.txRows.length;
+  S.imp = { result: `<div class="note">Saved ${n.toLocaleString('en-IN')} entries on this device. ${navigator.onLine && S.cfg.url ? 'Sending them to your Sheet now.' : 'They will be sent to your Sheet when you are online.'}</div>` };
+  render();
+  if (!navigator.onLine || !S.cfg.url) return;
+  await sync({});
+  if (S.pending.length) return;
+  S.imp = { result: `<div class="note">Imported ${n.toLocaleString('en-IN')} entries. Now matching funds and stocks to their price sources, which can take a minute.</div>` };
+  render();
+  try {
+    const res = await call(null, { action: 'resolve' });
+    let msg = `<div class="note"><strong>Import complete.</strong> ${n.toLocaleString('en-IN')} entries added.`;
+    if (res.funds && res.funds.length) {
+      msg += `</div><h2>Fund matches</h2><div class="ledger">${res.funds.map(f => `<div class="row"><span class="name">${esc(f.name)}</span><span class="amt"></span>
+        <span class="meta ${f.matched ? '' : 'loss'}">${f.matched ? 'Matched to ' + esc(f.matched) : 'No match found. Add its AMFI scheme code in the Assets tab.'}</span><span class="meta2"></span></div>`).join('')}</div>
+        <p class="hint" style="margin-top:8px">If a match is wrong, change the scheme code in the Assets tab of your Sheet.</p><div>`;
+    }
+    if (res.stocks && (res.stocks.resolved || res.stocks.missing.length)) {
+      msg += ` NSE symbols found for ${res.stocks.resolved} holding${res.stocks.resolved === 1 ? '' : 's'}.`;
+      if (res.stocks.missing.length) msg += ` No symbol found for ${res.stocks.missing.map(esc).join(', ')}. Add the symbol in the Assets tab, or set the price source to Manual for unlisted shares.`;
+    }
+    S.imp = { result: msg + `</div>` };
+  } catch (e) {
+    S.imp = { result: `<div class="note">Imported ${n.toLocaleString('en-IN')} entries. Matching prices did not finish: ${esc(e.message)} Use Update prices and sync in Settings to try again.</div>` };
+  }
+  await sync({});
+}
+
+function viewNewReceivable(M) {
+  if (!S.data) return firstRun();
+  const cards = M.owed.cards;
+  return `<a class="back" href="#owed">Back to owed</a><section class="hero" style="padding-bottom:4px"><div class="label">Add someone who owes you</div></section>
+    <form id="f-arr" novalidate>
+      <div class="two"><label>Person<input type="text" name="Person" required placeholder="For example, Rohan"></label>
+      <label>For<input type="text" name="Purpose" required placeholder="For example, iPhone EMI"></label></div>
+      <div class="two"><label>Type<select name="Type" id="arr-type"><option>EMI</option><option>One-time</option></select></label>
+      <label>Paid with<select name="Card ID"><option value="">No card</option>${cards.map(c => `<option value="${esc(c['Card ID'])}">${esc(c['Card name'])}</option>`).join('')}</select></label></div>
+      ${cards.length ? '' : '<p class="hint">To link a credit card and its bill date, <a href="#card-new">add the card</a> first.</p>'}
+      <div class="two"><label><span id="amt-l">They pay you each month (₹)</span><input type="number" name="amt" step="any" min="0" inputmode="decimal" required></label>
+      <label class="emi-only">Number of months<input type="number" name="Instalments" min="1" step="1" inputmode="numeric" value="12"></label></div>
+      <label class="emi-only">EMI charged on your card (₹)<input type="number" name="Card EMI (₹)" step="any" min="0" inputmode="decimal" placeholder="Optional, shows if you cover a difference"></label>
+      <label><span id="date-l">First card bill it is part of</span><input type="date" name="First due date" required value="${iso(today())}"></label>
+      <p class="hint" id="date-h">Any date in the month of the first card bill that includes this EMI. The app uses the card's due day.</p>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save</button></div></form>`;
+}
+
+function viewNewCard() {
+  return `<a class="back" href="#owed">Back to owed</a><section class="hero" style="padding-bottom:4px"><div class="label">Add a credit card</div></section>
+    <form id="f-card" novalidate>
+      <label>Card name<input type="text" name="Card name" required placeholder="For example, HDFC Millennia"></label>
+      <div class="two"><label>Payment due day<input type="number" name="Payment due day" min="1" max="31" step="1" inputmode="numeric" required placeholder="1 to 31"></label>
+      <label>Collect this many days before<input type="number" name="Collect days before due" min="0" max="20" step="1" inputmode="numeric" value="3"></label></div>
+      <p class="hint">The payment due day is printed on your card statement. Friends' payments are scheduled ahead of it so the money arrives before you pay the bill.</p>
+      <p class="err" id="err" hidden></p>
+      <div class="btns"><button class="btn" type="submit">Save card</button></div></form>`;
+}
+
+function slugId(text, existing, max = 20) {
+  let id = String(text).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, max) || 'ITEM';
+  let n = 2; const base = id;
+  while (existing.has(id)) id = base + '-' + n++;
+  return id;
+}
+
 function viewAdd(M) {
   if (!S.data) return firstRun();
   const tab = S.addTab;
   const seg = `<div class="seg" role="group" aria-label="What to add">
     <button type="button" data-tab="txn" aria-pressed="${tab === 'txn'}">Transaction</button>
     <button type="button" data-tab="adj" aria-pressed="${tab === 'adj'}">Goal correction</button>
-    <button type="button" data-tab="asset" aria-pressed="${tab === 'asset'}">New asset</button></div>`;
+    <button type="button" data-tab="asset" aria-pressed="${tab === 'asset'}">New asset</button>
+    <button type="button" data-tab="import" aria-pressed="${tab === 'import'}">Import</button></div>`;
   const opts = (list, val, label) => list.map(x => `<option value="${esc(val(x))}">${esc(label(x))}</option>`).join('');
   let form = '';
   if (tab === 'txn') {
@@ -644,6 +1073,8 @@ function viewAdd(M) {
       <label>Note<input type="text" name="Note" placeholder="Optional"></label>
       <p class="err" id="err" hidden></p>
       <div class="btns"><button class="btn" type="submit">Save correction</button></div></form>`;
+  } else if (tab === 'import') {
+    form = viewImport(M);
   } else {
     form = `<form id="f-asset" novalidate>
       <label>Name<input type="text" name="Name" required placeholder="For example, Parag Parikh Flexi Cap Fund Direct Growth"></label>
@@ -676,13 +1107,27 @@ function viewSettings() {
     ${S.error ? `<p class="err">${esc(S.error)}</p>` : ''}
     <div class="btns" style="margin-top:12px"><button class="btn ghost" type="button" id="b-sync">Sync now</button>
       <button class="btn ghost" type="button" id="b-prices">Update prices and sync</button></div>
-    ${pend.length ? `<h2>Entries waiting to sync</h2><div class="ledger">${pend.map(p => `<div class="row">
-      <span class="name">${esc(p.sheet === 'Transactions' ? `${p.row['Type']} ${p.row['Asset ID']}` : p.sheet === 'Assets' ? `New asset ${p.row['Name']}` : `Correction for ${p.row['Goal ID']}`)}</span>
+    ${pend.length ? `<h2>Entries waiting to sync</h2><div class="ledger">${pend.slice(0, 25).map(p => `<div class="row">
+      <span class="name">${esc(pendingLabel(p))}</span>
       <span class="amt">${p.row['Amount (₹)'] != null && p.row['Amount (₹)'] !== '' ? money(Math.abs(num(p.row['Amount (₹)']))) : ''}</span>
-      <span class="meta">${esc(p.row['Date'] || '')}</span><span class="meta2"><button class="btn danger" style="padding:4px 10px;min-height:0" type="button" data-del="${esc(p.id)}">Remove</button></span></div>`).join('')}</div>` : ''}
+      <span class="meta">${esc(p.row['Date'] || '')}</span><span class="meta2"><button class="btn danger" style="padding:4px 10px;min-height:0" type="button" data-del="${esc(p.id)}">Remove</button></span></div>`).join('')}</div>${pend.length > 25 ? `<p class="hint" style="margin-top:8px">And ${(pend.length - 25).toLocaleString('en-IN')} more.</p>` : ''}` : ''}
     <h2>This device</h2>
     <p class="hint">A copy of your data is kept in this browser so the app works offline. Removing it does not change your Sheet.</p>
     <div class="btns" style="margin-top:10px"><button class="btn danger" type="button" id="b-wipe">Remove data from this device</button></div>`;
+}
+
+function pendingLabel(p) {
+  const r = p.row;
+  return ({
+    'Transactions': () => `${r['Type']} ${r['Asset ID']}`,
+    'Assets': () => `New asset ${r['Name']}`,
+    'Goal Adjustments': () => `Correction for ${r['Goal ID']}`,
+    'Cards': () => `New card ${r['Card name']}`,
+    'Receivables': () => `${r['Person']} owes you, ${r['Purpose']}`,
+    'Receipts': () => `Payment for ${r['Arrangement ID']}`,
+    'Accounts': () => `New account ${r['Account name']}`,
+    'Bond Schedule': () => `Bond payout ${r['Asset ID']}`,
+  }[p.sheet] || (() => p.sheet))();
 }
 
 function firstRun() {
@@ -700,11 +1145,16 @@ function render() {
   if (r === 'goals') html = viewGoals(M);
   else if (r === 'add') html = viewAdd(M);
   else if (r === 'settings') html = viewSettings();
+  else if (r === 'owed') html = viewOwed(M);
+  else if (r === 'owed-new') html = viewNewReceivable(M);
+  else if (r === 'card-new') html = viewNewCard();
+  else if (r.startsWith('r-')) html = viewReceivable(M, r);
+  else if (r.startsWith('t-')) html = viewTrades(M, r);
   else if (r.startsWith('o-')) html = viewOwner(M, r);
   else if (r.startsWith('c-')) html = viewCapital(M, r);
   else html = viewHome(M);
   $('#view').innerHTML = html;
-  const tabFor = r.startsWith('o-') || r.startsWith('c-') ? 'home' : r;
+  const tabFor = r.startsWith('o-') || r.startsWith('c-') || r.startsWith('t-') ? 'home' : (r.startsWith('r-') || r === 'owed-new' || r === 'card-new') ? 'owed' : r;
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.getAttribute('href') === '#' + tabFor ? 'page' : 'false'));
   bind();
 }
@@ -775,6 +1225,75 @@ function bind() {
       'Current price (₹)': o['Current price (₹)'] ? num(o['Current price (₹)']) : '', 'Price updated on': o['Current price (₹)'] ? iso(today()) : '' });
     S.addTab = 'txn';
     afterSave('Asset saved');
+  });
+
+  document.querySelectorAll('[data-period]').forEach(b => b.addEventListener('click', () => { S.tradePeriod = b.dataset.period; render(); }));
+  const impFile = $('#imp-file');
+  if (impFile) impFile.addEventListener('change', async () => {
+    const f = impFile.files[0]; if (!f) return;
+    S.imp = { result: '<p class="hint">Reading the file…</p>' }; render();
+    try {
+      const X = await loadXlsx();
+      const wb = X.read(await f.arrayBuffer(), { type: 'array' });
+      const parsed = Importers.detect(wb, X);
+      if (!parsed || (!parsed.txns.length && !parsed.assets.length)) throw new Error('This file is not a supported statement. Use the Groww stocks P&L, Groww mutual fund order history, or Wint Wealth master report.');
+      const M = model(), account = defaultAccount(parsed, M);
+      S.imp = { parsed, fileName: f.name, account, plan: planImport(parsed, account === '__new__' ? 'MY-WINT' : account) };
+    } catch (e) { S.imp = { error: e.message }; }
+    render();
+  });
+  const impAcc = $('#imp-acc');
+  if (impAcc) impAcc.addEventListener('change', () => {
+    S.imp.account = impAcc.value; S.imp.plan = planImport(S.imp.parsed, impAcc.value === '__new__' ? 'MY-WINT' : impAcc.value); render();
+  });
+  const impGo = $('#imp-go');
+  if (impGo) impGo.addEventListener('click', () => { impGo.disabled = true; runImport(); });
+
+  const at = $('#arr-type');
+  if (at) {
+    const upd = () => {
+      const emi = at.value === 'EMI', hasCard = !!$('#f-arr')['Card ID'].value;
+      document.querySelectorAll('.emi-only').forEach(el => el.hidden = !emi);
+      $('#amt-l').textContent = emi ? 'They pay you each month (₹)' : 'Amount they owe (₹)';
+      $('#date-l').textContent = hasCard ? (emi ? 'First card bill it is part of' : 'Card bill it is part of') : (emi ? 'First payment due' : 'Due date');
+      $('#date-h').hidden = !hasCard;
+    };
+    at.addEventListener('change', upd); $('#f-arr')['Card ID'].addEventListener('change', upd); upd();
+  }
+  const far = $('#f-arr');
+  if (far) far.addEventListener('submit', e => {
+    e.preventDefault();
+    const o = formObj(far), emi = o.Type === 'EMI';
+    if (!o.Person.trim() || !o.Purpose.trim()) return showErr('Enter who owes you and what it is for.');
+    if (!(num(o.amt) > 0)) return showErr('Enter the amount.');
+    if (emi && !(num(o.Instalments) >= 1)) return showErr('Enter the number of months.');
+    if (!o['First due date']) return showErr('Choose a date.');
+    const id = slugId(o.Person + '-' + o.Purpose, new Set(model().owed.list.map(a => a.id)), 24);
+    queue('Receivables', { 'Arrangement ID': id, 'Person': o.Person.trim(), 'Purpose': o.Purpose.trim(), 'Type': o.Type,
+      'Card ID': o['Card ID'] || '', 'Amount per instalment (₹)': num(o.amt), 'Card EMI (₹)': emi && o['Card EMI (₹)'] ? num(o['Card EMI (₹)']) : '',
+      'Instalments': emi ? Math.round(num(o.Instalments)) : 1, 'First due date': o['First due date'], 'Closed on': '', 'Notes': '' });
+    location.hash = '#r-' + id;
+    afterSave('Saved');
+  });
+  const fcd = $('#f-card');
+  if (fcd) fcd.addEventListener('submit', e => {
+    e.preventDefault();
+    const o = formObj(fcd), day = Math.round(num(o['Payment due day']));
+    if (!o['Card name'].trim()) return showErr('Enter the card name.');
+    if (!(day >= 1 && day <= 31)) return showErr('Enter the payment due day, from 1 to 31.');
+    const id = slugId(o['Card name'], new Set(model().owed.cards.map(c => c['Card ID'])), 16);
+    queue('Cards', { 'Card ID': id, 'Card name': o['Card name'].trim(), 'Payment due day': day,
+      'Collect days before due': Math.max(0, Math.round(num(o['Collect days before due']))), 'Notes': '' });
+    location.hash = '#owed-new';
+    afterSave('Card saved');
+  });
+  const frc = $('#f-rcpt');
+  if (frc) frc.addEventListener('submit', e => {
+    e.preventDefault();
+    const o = formObj(frc);
+    if (!(num(o.amount) > 0)) return showErr('Enter the amount received.');
+    queue('Receipts', { 'Date': o.Date, 'Arrangement ID': frc.dataset.id, 'Amount (₹)': num(o.amount), 'Note': o.Note || '', 'Entry ID': uid() });
+    afterSave('Payment saved');
   });
 
   const fc = $('#f-cfg');
