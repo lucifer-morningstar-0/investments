@@ -677,7 +677,7 @@ function viewOwner(M, slug) {
         : `${NUM.format(p.held)} units${p.noPrice ? ', no price yet' : ''}`;
       html += `<div class="row"><span class="name">${esc(p.name)}</span><span class="amt">${money(p.value)}</span>
         <span class="meta">${meta}</span>
-        <span class="meta2 ${tone(p.type === 'Bond' ? p.inc : p.unreal)}">${p.type === 'Bond' ? money(p.inc) + ' interest' : pct(p.unrealPct)}</span></div>`;
+        <span class="meta2 ${p.noPrice ? '' : tone(p.type === 'Bond' ? p.inc : p.unreal)}">${p.type === 'Bond' ? money(p.inc) + ' interest' : p.noPrice ? '–' : pct(p.unrealPct)}</span></div>`;
     });
     html += `</div>`;
   });
@@ -1106,7 +1106,9 @@ function viewSettings() {
     </div>
     ${S.error ? `<p class="err">${esc(S.error)}</p>` : ''}
     <div class="btns" style="margin-top:12px"><button class="btn ghost" type="button" id="b-sync">Sync now</button>
-      <button class="btn ghost" type="button" id="b-prices">Update prices and sync</button></div>
+      <button class="btn ghost" type="button" id="b-prices">Update prices and sync</button>
+      <button class="btn ghost" type="button" id="b-resolve">Match funds and stocks</button></div>
+    <p class="hint" style="margin-top:8px">Matching looks up AMFI scheme codes for funds and NSE symbols for stocks that have none yet, then fetches their prices.</p>
     ${pend.length ? `<h2>Entries waiting to sync</h2><div class="ledger">${pend.slice(0, 25).map(p => `<div class="row">
       <span class="name">${esc(pendingLabel(p))}</span>
       <span class="amt">${p.row['Amount (₹)'] != null && p.row['Amount (₹)'] !== '' ? money(Math.abs(num(p.row['Amount (₹)']))) : ''}</span>
@@ -1310,6 +1312,16 @@ function bind() {
   });
 
   const bs = $('#b-sync'); if (bs) bs.addEventListener('click', () => sync({ toast: 'Synced' }));
+  const br = $('#b-resolve');
+  if (br) br.addEventListener('click', async () => {
+    br.disabled = true; toast('Matching, this can take a minute');
+    try {
+      const r = await call(null, { action: 'resolve' });
+      const ok = (r.funds || []).filter(f => f.matched).length, miss = (r.funds || []).filter(f => !f.matched).map(f => f.name);
+      await sync({});
+      toast(`${ok} fund${ok === 1 ? '' : 's'} matched${miss.length ? `, ${miss.length} not matched` : ''}, ${r.stocks.resolved} stock symbol${r.stocks.resolved === 1 ? '' : 's'} found`);
+    } catch (e) { toast('Matching failed: ' + e.message); br.disabled = false; }
+  });
   const bp = $('#b-prices'); if (bp) bp.addEventListener('click', () => sync({ refreshPrices: true, toast: 'Prices updated' }));
   document.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
     if (!confirm('Remove this entry? It has not reached your Sheet yet.')) return;
