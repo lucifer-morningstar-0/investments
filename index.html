@@ -36,6 +36,7 @@
   }
 }
 *, *::before, *::after { box-sizing: inherit; }
+[hidden] { display: none !important; }
 html { scroll-padding-top: env(safe-area-inset-top, 0px); }
 body {
   margin: 0; background: var(--paper); color: var(--ink);
@@ -350,6 +351,20 @@ function model() {
     };
   });
 
+  // Holdings set aside for someone's capital. The latest row for each holding wins; 0 units removes it.
+  const allocRows = [...(D.Allocations || []), ...pend('Allocations')];
+  const allocLatest = {};
+  allocRows.forEach(r => { allocLatest[r['Arrangement ID'] + '|' + r['Account ID'] + '|' + r['Asset ID']] = r; });
+  const allocFor = id => Object.values(allocLatest).filter(r => r['Arrangement ID'] === id).map(r => {
+    const p = positions.find(x => x.account === r['Account ID'] && x.asset === r['Asset ID']);
+    if (!p || p.held <= 1e-9) return null;
+    const want = r['Units'] === '' || r['Units'] == null ? p.held : num(r['Units']);
+    if (!(want > 0)) return null;
+    const units = Math.min(want, p.held), share = units / p.held;
+    return { p, units, all: units >= p.held - 1e-9, value: p.value * share, cost: p.cost * share };
+  }).filter(Boolean);
+  positions.forEach(p => { p.setAsideFor = []; });
+
   // Capital managed for others
   const capital = (D.Capital || []).map(c => {
     const P = num(c['Principal (₹)']), r = num(c['Annual rate']), months = num(c['Tenure (months)']);
@@ -360,7 +375,10 @@ function model() {
     const interest = P * r * days / 365;
     const totalDays = start ? Math.round((maturity - start) / DAY) : 0;
     const acc = accById[c['Invested in account']] || {};
+    const alloc = repaid ? [] : allocFor(c['Arrangement ID']);
+    alloc.forEach(a => a.p.setAsideFor.push({ lender: c['Lender'], all: a.all, units: a.units }));
     return {
+      alloc, allocValue: alloc.reduce((s, a) => s + a.value, 0), allocCost: alloc.reduce((s, a) => s + a.cost, 0),
       id: c['Arrangement ID'], lender: c['Lender'], account: c['Invested in account'], accountOwner: acc['Owner'],
       P, r, months, start, maturity, repaid, days, totalDays, interest, terms: c['Interest terms'],
       owed: repaid ? 0 : P + interest, atMaturity: P * (1 + r * months / 12),
@@ -408,6 +426,9 @@ function model() {
 }
 
 const SOON_DAYS = 7;
+function parseAmounts(v) {
+  return String(v == null ? '' : v).split(/[;\n]/).map(x => parseFloat(x.replace(/[^0-9.]/g, ''))).filter(x => x > 0);
+}
 function withDay(d, day) {
   const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
   return new Date(d.getFullYear(), d.getMonth(), Math.min(day, last));
@@ -419,7 +440,9 @@ function owedModel(D, pend, t) {
   const receipts = [...(D.Receipts || []), ...pend('Receipts')];
   const list = [...(D.Receivables || []), ...pend('Receivables')].map(a => {
     const id = a['Arrangement ID'], card = cardById[a['Card ID']];
-    const amt = num(a['Amount per instalment (₹)']), n = Math.max(1, num(a['Instalments']) || 1);
+    const custom = parseAmounts(a['Instalment amounts (₹)']);
+    const amtOf = i => custom.length ? custom[i] : num(a['Amount per instalment (₹)']);
+    const amt = amtOf(0), n = custom.length || Math.max(1, num(a['Instalments']) || 1);
     const first = parseDate(a['First due date']);
     if (!first || !amt) return null;
     const dueDay = card ? num(card['Payment due day']) : 0;
@@ -429,6 +452,7 @@ function owedModel(D, pend, t) {
     let cum = 0;
     const insts = [];
     for (let i = 0; i < n; i++) {
+      const amt = amtOf(i);
       const m = addMonths(first, i), due = dueDay ? withDay(m, dueDay) : m;
       const collect = new Date(due.getTime() - lead * DAY);
       const covered = Math.max(0, Math.min(amt, received - cum));
@@ -437,7 +461,7 @@ function owedModel(D, pend, t) {
       insts.push({ i: i + 1, due, collect, amt, covered, open,
         state: open <= 0 ? 'Paid' : collect < t ? 'Overdue' : covered > 0 ? 'Part paid' : 'Upcoming' });
     }
-    const total = amt * n, remaining = Math.max(0, total - received);
+    const total = insts.reduce((s, x) => s + x.amt, 0), remaining = Math.max(0, total - received);
     const overdue = insts.filter(x => x.state === 'Overdue').reduce((s, x) => s + x.open, 0);
     const next = insts.find(x => x.open > 0 && x.collect >= t) || null;
     const closedOn = parseDate(a['Closed on']);
@@ -447,7 +471,7 @@ function owedModel(D, pend, t) {
       cardId: a['Card ID'], card: card ? card['Card name'] : '', amt, n, total, received, remaining, overdue, next, insts,
       paidCount: insts.filter(x => x.open <= 0).length, payments: paid,
       gap: cardEmi ? amt - cardEmi : null, cardEmi,
-      done: !!closedOn || remaining <= 0, closedOn,
+      done: !!closedOn || remaining <= 0.5, closedOn, varies: custom.length > 0,
       soon: next && (next.collect - t) / DAY <= SOON_DAYS ? next.open : 0,
     };
   }).filter(Boolean);
@@ -495,7 +519,7 @@ async function sync(opts = {}) {
   S.syncing = true; S.error = ''; renderStatus();
   try {
     // Send waiting entries first, one request per tab.
-    const order = ['Accounts', 'Assets', 'Transactions', 'Bond Schedule', 'Goal Adjustments', 'Cards', 'Receivables', 'Receipts'];
+    const order = ['Accounts', 'Assets', 'Transactions', 'Bond Schedule', 'Allocations', 'Goal Adjustments', 'Cards', 'Receivables', 'Receipts'];
     const total = S.pending.length; let done = 0;
     for (const sheet of order) {
       let items;
@@ -583,7 +607,7 @@ function viewHome(M) {
   M.capital.forEach(c => {
     const when = c.status === 'Repaid' ? `Repaid ${fmtDate(c.repaid)}` : c.status === 'Due' ? 'Due now' : `Due ${fmtDate(c.maturity)}`;
     html += `<a class="row" href="#c-${esc(c.id)}"><span class="name">${esc(c.lender)}'s capital</span>
-      <span class="amt">${money(c.owed)}</span><span class="meta">Owed today, ${plainPct(c.r)} simple</span>
+      <span class="amt">${money(c.owed)}</span><span class="meta">Owed today, ${plainPct(c.r)} simple${c.alloc.length ? `, ${money(c.allocValue)} set aside` : ''}</span>
       <span class="meta2">${when}</span></a>`;
   });
   html += `</div>`;
@@ -675,8 +699,9 @@ function viewOwner(M, slug) {
       const meta = p.type === 'Bond'
         ? `${p.coupon ? (p.coupon * 100).toFixed(2).replace(/\.?0+$/, '') + '%, ' : ''}matures ${fmtDate(p.maturity)}${p.prin ? `, ${money(p.prin)} principal back` : ''}`
         : `${NUM.format(p.held)} units${p.noPrice ? ', no price yet' : ''}`;
+      const tag = (p.setAsideFor || []).map(x => `${x.all ? 'For' : NUM.format(x.units) + ' units for'} ${esc(x.lender)}`).join(', ');
       html += `<div class="row"><span class="name">${esc(p.name)}</span><span class="amt">${money(p.value)}</span>
-        <span class="meta">${meta}</span>
+        <span class="meta">${meta}${tag ? ` <span style="color:var(--teal);font-weight:500">${tag}</span>` : ''}</span>
         <span class="meta2 ${p.noPrice ? '' : tone(p.type === 'Bond' ? p.inc : p.unreal)}">${p.type === 'Bond' ? money(p.inc) + ' interest' : p.noPrice ? '–' : pct(p.unrealPct)}</span></div>`;
     });
     html += `</div>`;
@@ -772,6 +797,26 @@ function viewCapital(M, id) {
       <div class="stat"><div class="k">Owed at maturity</div><div class="v">${money(c.atMaturity)}</div></div>
       <div class="stat"><div class="k">Status</div><div class="v">${c.status}</div></div>
     </div>`;
+  if (c.status !== 'Repaid') {
+    html += `<h2>Holdings set aside for ${esc(c.lender)}</h2>`;
+    if (c.alloc.length) {
+      const gain = c.allocValue - c.allocCost, vsToday = c.allocValue - c.owed, vsMat = c.allocValue - c.atMaturity;
+      html += `<div class="stats">
+        <div class="stat"><div class="k">Value today</div><div class="v">${money(c.allocValue)}</div></div>
+        <div class="stat"><div class="k">Gain on these holdings</div><div class="v ${tone(gain)}">${signed(gain)}</div></div>
+        <div class="stat"><div class="k">Against owed today</div><div class="v ${tone(vsToday)}">${signed(vsToday)}</div></div>
+        <div class="stat"><div class="k">Against ${money(c.atMaturity)} at maturity</div><div class="v ${tone(vsMat)}">${signed(vsMat)}</div></div>
+      </div><div class="ledger" style="margin-top:12px">${c.alloc.sort((a, b) => b.value - a.value).map(a => `<div class="row">
+        <span class="name">${esc(a.p.name)}</span><span class="amt">${money(a.value)}</span>
+        <span class="meta">${a.all ? 'All' : NUM.format(a.units) + ' of ' + NUM.format(a.p.held)} units, ${esc(a.p.type)}</span>
+        <span class="meta2 ${tone(a.value - a.cost)}">${a.cost > 0 ? pct((a.value - a.cost) / a.cost) : ''}</span></div>`).join('')}</div>
+        <p class="hint" style="margin-top:8px">${vsMat >= 0 ? `These holdings already cover the full ${money(c.atMaturity)} due on ${fmtDate(c.maturity)}.`
+          : `To cover the ${money(c.atMaturity)} due on ${fmtDate(c.maturity)}, these holdings need to grow by ${money(Math.abs(vsMat))}, or you add other money.`}</p>`;
+    } else {
+      html += `<div class="note">Mark the holdings you bought with ${esc(c.lender)}'s money, and this page tracks them against what you owe.</div>`;
+    }
+    html += `<div class="btns" style="margin-top:12px"><a class="btn ghost" href="#a-${esc(c.id)}">${c.alloc.length ? 'Change holdings' : 'Choose holdings'}</a></div>`;
+  }
   html += `<h2>How his capital is doing</h2><div class="note">`;
   if (me && me.xirr != null && c.days > 0) {
     const earned = c.P * (Math.pow(1 + me.xirr, c.days / 365) - 1);
@@ -854,7 +899,9 @@ function viewReceivable(M, route) {
   let html = `<a class="back" href="#owed">Back to owed</a>
     <section class="hero"><div class="label">${esc(a.person)} owes you</div><div class="big">${money(a.remaining)}</div>
     <div class="sub"><span>${esc(a.purpose)}</span>${a.card ? `<span>On <b>${esc(a.card)}</b></span>` : ''}<span>Received <b>${money(a.received)}</b> of ${money(a.total)}</span></div></section>`;
-  if (a.gap != null && Math.abs(a.gap) >= 1) {
+  if (a.varies) {
+    html += `<div class="note">Amounts follow the card's schedule: ${a.insts.map(x => money(x.amt)).join(', ')}.</div>`;
+  } else if (a.gap != null && Math.abs(a.gap) >= 1) {
     html += `<div class="note">${a.gap < 0 ? `They pay ${money(a.amt)} a month against a card EMI of ${money(a.cardEmi)}, so you cover <strong>${money(-a.gap)}</strong> each month.`
       : `They pay ${money(a.amt)} a month against a card EMI of ${money(a.cardEmi)}, which is <strong>${money(a.gap)}</strong> more than the EMI.`}</div>`;
   }
@@ -893,6 +940,7 @@ function viewImport(M) {
   const I = S.imp || {};
   let html = `<div style="margin-top:14px;display:grid;gap:12px">
     <label>Statement file<input type="file" id="imp-file" accept=".xlsx,.xls"></label>
+    ${lastGrowwHint(M)}
     <p class="hint">Supported: Groww stocks P&L report, Groww mutual fund order history, and the Wint Wealth master report. Entries already recorded are skipped, so importing an overlapping statement is safe.</p>`;
   if (I.error) html += `<p class="err">${esc(I.error)}</p>`;
   if (I.parsed) {
@@ -905,11 +953,20 @@ function viewImport(M) {
       <div class="row"><span class="name">New assets</span><span class="amt">${plan.assetRows.length}</span><span class="meta">${P.kind === 'groww-funds' ? 'Funds are matched to AMFI after import' : P.kind === 'groww-stocks' ? 'NSE symbols are looked up for stocks you still hold' : 'Bonds valued at face value less principal repaid'}</span><span class="meta2"></span></div>
       ${plan.schedRows.length ? `<div class="row"><span class="name">Upcoming payouts</span><span class="amt">${plan.schedRows.length}</span><span class="meta">Bond interest and principal schedule</span><span class="meta2"></span></div>` : ''}
       </div>
+      ${plan.overlap ? `<p class="err">This statement overlaps one you imported before (${fmtDate(parseDate(plan.overlap.from))} to ${fmtDate(parseDate(plan.overlap.to))}). Trades are still matched safely, but its charges total is left out so the overlapping days aren't counted twice. For accurate charges, download the next report starting the day after your last import.</p>` : ''}
       <label>Whose account is this?<select id="imp-acc">${accOpts}${newAcc}</select></label>
       <div class="btns"><button class="btn" type="button" id="imp-go" ${plan.txRows.length || plan.assetRows.length || plan.schedRows.length ? '' : 'disabled'}>Import ${plan.txRows.length.toLocaleString('en-IN')} entries</button></div>`;
   }
   if (I.result) html += I.result;
   return html + `</div>`;
+}
+
+function lastGrowwHint(M) {
+  const tx = (S.data && S.data.Transactions || []).concat(S.pending.filter(p => p.sheet === 'Transactions').map(p => p.row));
+  const ends = tx.map(x => String(x['Entry ID'] || '')).filter(e => /:g:charges:/.test(e)).map(e => e.split(':').pop()).sort();
+  if (!ends.length) return '';
+  const last = parseDate(ends[ends.length - 1]), next = new Date(last.getTime() + DAY);
+  return `<div class="note">Your Groww stocks history is imported up to <strong>${fmtDate(last)}</strong>. To bring in newer trades, both closed and still open, download the Stocks P&L report from <strong>${fmtDate(next)}</strong> to today and import it here.</div>`;
 }
 
 function planImport(P, accountId) {
@@ -939,9 +996,17 @@ function planImport(P, accountId) {
   const ids = new Set(), sums = {}, counts = {};
   allTx.forEach(x => { const e = String(x['Entry ID'] || ''); if (!e) return; ids.add(e); const base = e.split('#')[0];
     sums[base] = (sums[base] || 0) + num(x['Units']); counts[base] = (counts[base] || 0) + 1; });
+  // Statement periods already covered by earlier imports, from their charges entries
+  const covered = allTx.filter(x => /^[^:]+:g:charges:/.test(String(x['Entry ID'] || '')) && String(x['Entry ID']).startsWith(accountId + ':'))
+    .map(x => { const p = String(x['Entry ID']).split(':'); return { from: p[3], to: p[4] }; });
+  let overlap = null;
   const txRows = []; let skipped = 0;
   P.txns.forEach(t => {
     const base = accountId + ':' + t.key;
+    if (t.type === 'Charges' && P.period && P.period.from) {
+      const hit = covered.find(c => c.from <= P.period.to && c.to >= P.period.from && !(c.from === P.period.from && c.to === P.period.to));
+      if (hit) { overlap = hit; skipped++; return; }
+    }
     const row = { 'Date': t.date, 'Account ID': accountId, 'Asset ID': idFor[t.asset], 'Type': t.type, 'Units': t.units, 'Amount (₹)': t.amount, 'Notes': t.notes || '', 'Entry ID': base };
     if (t.topup) {
       const have = sums[base] || 0;
@@ -955,7 +1020,8 @@ function planImport(P, accountId) {
   });
   const schedIds = new Set((D['Bond Schedule'] || []).map(r => r['Entry ID']).concat(S.pending.filter(p => p.sheet === 'Bond Schedule').map(p => p.row['Entry ID'])));
   const schedRows = P.schedule.filter(r => !schedIds.has(r.key)).map(r => ({ 'Date': r.date, 'Asset ID': idFor[r.asset], 'Principal (₹)': r.principal, 'Interest before TDS (₹)': r.interest, 'Entry ID': r.key }));
-  return { assetRows, txRows, schedRows, skipped };
+  const lastTo = covered.map(c => c.to).sort().pop() || null;
+  return { assetRows, txRows, schedRows, skipped, overlap, lastTo };
 }
 
 function defaultAccount(P, M) {
@@ -1002,6 +1068,25 @@ async function runImport() {
   await sync({});
 }
 
+function viewAllocate(M, route) {
+  const c = M.capital.find(x => 'a-' + x.id === route);
+  if (!c) return viewHome(M);
+  const current = Object.fromEntries(c.alloc.map(a => [a.p.asset, a]));
+  const ps = M.positions.filter(p => p.account === c.account && p.held > 1e-9 && !p.charges).sort((a, b) => b.value - a.value);
+  return `<a class="back" href="#c-${esc(c.id)}">Back</a>
+    <section class="hero" style="padding-bottom:4px"><div class="label">Holdings set aside for ${esc(c.lender)}</div></section>
+    <p class="hint">Tick each holding bought with ${esc(c.lender)}'s money. Leave units as they are if all of it is his, or enter fewer units if only part is.</p>
+    <form id="f-alloc" data-id="${esc(c.id)}" data-account="${esc(c.account)}" novalidate><div class="ledger">${ps.map(p => {
+      const a = current[p.asset];
+      return `<div class="row" style="grid-template-columns:auto 1fr auto;align-items:center">
+        <input type="checkbox" name="pick" value="${esc(p.asset)}" ${a ? 'checked' : ''} style="width:auto;min-height:0" aria-label="${esc(p.name)}">
+        <span><span class="name">${esc(p.name)}</span><br><span class="meta" style="font-size:13px;color:var(--muted)">${esc(p.type)}, ${money(p.value)}, ${NUM.format(p.held)} units held</span></span>
+        <input type="number" name="u-${esc(p.asset)}" step="any" min="0" max="${p.held}" value="${a ? +a.units.toFixed(4) : +p.held.toFixed(4)}" inputmode="decimal" style="width:110px" aria-label="Units for ${esc(c.lender)}"></div>`;
+    }).join('') || '<div class="empty"><p>No holdings in this account yet.</p></div>'}</div>
+    <p class="err" id="err" hidden></p>
+    <div class="btns" style="margin-top:12px"><button class="btn" type="submit">Save</button></div></form>`;
+}
+
 function viewNewReceivable(M) {
   if (!S.data) return firstRun();
   const cards = M.owed.cards;
@@ -1012,11 +1097,15 @@ function viewNewReceivable(M) {
       <div class="two"><label>Type<select name="Type" id="arr-type"><option>EMI</option><option>One-time</option></select></label>
       <label>Paid with<select name="Card ID"><option value="">No card</option>${cards.map(c => `<option value="${esc(c['Card ID'])}">${esc(c['Card name'])}</option>`).join('')}</select></label></div>
       ${cards.length ? '' : '<p class="hint">To link a credit card and its bill date, <a href="#card-new">add the card</a> first.</p>'}
-      <div class="two"><label><span id="amt-l">They pay you each month (₹)</span><input type="number" name="amt" step="any" min="0" inputmode="decimal" required></label>
+      <div class="two"><label id="amt-num"><span id="amt-l">They pay you each month (₹)</span><input type="number" name="amt" step="any" min="0" inputmode="decimal" required></label>
       <label class="emi-only">Number of months<input type="number" name="Instalments" min="1" step="1" inputmode="numeric" value="12"></label></div>
       <label class="emi-only">EMI charged on your card (₹)<input type="number" name="Card EMI (₹)" step="any" min="0" inputmode="decimal" placeholder="Optional, shows if you cover a difference"></label>
-      <label><span id="date-l">First card bill it is part of</span><input type="date" name="First due date" required value="${iso(today())}"></label>
-      <p class="hint" id="date-h">Any date in the month of the first card bill that includes this EMI. The app uses the card's due day.</p>
+      <label class="emi-only" style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="arr-varies" style="width:auto;min-height:0"> Amount changes each month</label>
+      <label class="emi-only" id="varies-box" hidden>Amount for each month, one per line, in order (₹)
+        <textarea name="amounts" rows="6" placeholder="2627.83&#10;2542.00&#10;2536.03" style="padding:11px 12px;border:1px solid var(--rule);border-radius:8px;background:var(--card);color:var(--ink);font:inherit"></textarea>
+        <span class="hint">From the card's EMI schedule. If GST on interest is billed separately and your friend covers it, add it to each month's amount.</span></label>
+      <label><span id="date-l">Month the first card payment is due</span><input type="date" name="First due date" required value="${iso(today())}"></label>
+      <p class="hint" id="date-h">Any date in the month when you first pay a card bill that includes this EMI. The app uses the card's due day.</p>
       <p class="err" id="err" hidden></p>
       <div class="btns"><button class="btn" type="submit">Save</button></div></form>`;
 }
@@ -1129,6 +1218,7 @@ function pendingLabel(p) {
     'Receipts': () => `Payment for ${r['Arrangement ID']}`,
     'Accounts': () => `New account ${r['Account name']}`,
     'Bond Schedule': () => `Bond payout ${r['Asset ID']}`,
+    'Allocations': () => `${r['Units'] === 0 ? 'Removed' : 'Set aside'} ${r['Asset ID']} for ${r['Arrangement ID']}`,
   }[p.sheet] || (() => p.sheet))();
 }
 
@@ -1152,11 +1242,12 @@ function render() {
   else if (r === 'card-new') html = viewNewCard();
   else if (r.startsWith('r-')) html = viewReceivable(M, r);
   else if (r.startsWith('t-')) html = viewTrades(M, r);
+  else if (r.startsWith('a-')) html = viewAllocate(M, r);
   else if (r.startsWith('o-')) html = viewOwner(M, r);
   else if (r.startsWith('c-')) html = viewCapital(M, r);
   else html = viewHome(M);
   $('#view').innerHTML = html;
-  const tabFor = r.startsWith('o-') || r.startsWith('c-') || r.startsWith('t-') ? 'home' : (r.startsWith('r-') || r === 'owed-new' || r === 'card-new') ? 'owed' : r;
+  const tabFor = r.startsWith('o-') || r.startsWith('c-') || r.startsWith('t-') || r.startsWith('a-') ? 'home' : (r.startsWith('r-') || r === 'owed-new' || r === 'card-new') ? 'owed' : r;
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.getAttribute('href') === '#' + tabFor ? 'page' : 'false'));
   bind();
 }
@@ -1251,29 +1342,58 @@ function bind() {
   const impGo = $('#imp-go');
   if (impGo) impGo.addEventListener('click', () => { impGo.disabled = true; runImport(); });
 
+  const fal = $('#f-alloc');
+  if (fal) fal.addEventListener('submit', e => {
+    e.preventDefault();
+    const M = model(), c = M.capital.find(x => x.id === fal.dataset.id);
+    const current = Object.fromEntries(c.alloc.map(a => [a.p.asset, a]));
+    const picked = new Set([...fal.querySelectorAll('input[name=pick]:checked')].map(x => x.value));
+    const rows = [], d = iso(today());
+    fal.querySelectorAll('input[name=pick]').forEach(box => {
+      const asset = box.value, p = M.positions.find(x => x.account === fal.dataset.account && x.asset === asset);
+      const units = Math.min(num(fal.querySelector(`input[name="u-${CSS.escape(asset)}"]`).value), p.held);
+      const was = current[asset];
+      if (picked.has(asset)) {
+        const val = units >= p.held - 1e-9 ? '' : Math.round(units * 1e4) / 1e4;
+        if (!was || Math.abs(was.units - units) > 1e-6 || (val === '') !== was.all) rows.push({ asset, units: val });
+      } else if (was) rows.push({ asset, units: 0 });
+    });
+    if (!rows.length) { location.hash = '#c-' + c.id; return; }
+    queueMany('Allocations', rows.map(r => ({ 'Date': d, 'Arrangement ID': c.id, 'Account ID': c.account, 'Asset ID': r.asset,
+      'Units': r.units, 'Note': r.units === 0 ? 'Removed' : '', 'Entry ID': uid() })));
+    location.hash = '#c-' + c.id;
+    afterSave('Saved');
+  });
+
   const at = $('#arr-type');
   if (at) {
     const upd = () => {
       const emi = at.value === 'EMI', hasCard = !!$('#f-arr')['Card ID'].value;
       document.querySelectorAll('.emi-only').forEach(el => el.hidden = !emi);
       $('#amt-l').textContent = emi ? 'They pay you each month (₹)' : 'Amount they owe (₹)';
-      $('#date-l').textContent = hasCard ? (emi ? 'First card bill it is part of' : 'Card bill it is part of') : (emi ? 'First payment due' : 'Due date');
+      const varies = emi && $('#arr-varies').checked;
+      $('#varies-box').hidden = !varies;
+      $('#amt-num').hidden = varies;
+      $('#date-l').textContent = hasCard ? (emi ? 'Month the first card payment is due' : 'Month the card payment is due') : (emi ? 'First payment due' : 'Due date');
       $('#date-h').hidden = !hasCard;
     };
-    at.addEventListener('change', upd); $('#f-arr')['Card ID'].addEventListener('change', upd); upd();
+    at.addEventListener('change', upd); $('#f-arr')['Card ID'].addEventListener('change', upd); $('#arr-varies').addEventListener('change', upd); upd();
   }
   const far = $('#f-arr');
   if (far) far.addEventListener('submit', e => {
     e.preventDefault();
     const o = formObj(far), emi = o.Type === 'EMI';
+    const varies = emi && $('#arr-varies').checked, list = varies ? parseAmounts(o.amounts) : [];
     if (!o.Person.trim() || !o.Purpose.trim()) return showErr('Enter who owes you and what it is for.');
-    if (!(num(o.amt) > 0)) return showErr('Enter the amount.');
-    if (emi && !(num(o.Instalments) >= 1)) return showErr('Enter the number of months.');
+    if (varies && !list.length) return showErr('Enter the amount for each month, one per line.');
+    if (!varies && !(num(o.amt) > 0)) return showErr('Enter the amount.');
+    if (emi && !varies && !(num(o.Instalments) >= 1)) return showErr('Enter the number of months.');
     if (!o['First due date']) return showErr('Choose a date.');
     const id = slugId(o.Person + '-' + o.Purpose, new Set(model().owed.list.map(a => a.id)), 24);
     queue('Receivables', { 'Arrangement ID': id, 'Person': o.Person.trim(), 'Purpose': o.Purpose.trim(), 'Type': o.Type,
-      'Card ID': o['Card ID'] || '', 'Amount per instalment (₹)': num(o.amt), 'Card EMI (₹)': emi && o['Card EMI (₹)'] ? num(o['Card EMI (₹)']) : '',
-      'Instalments': emi ? Math.round(num(o.Instalments)) : 1, 'First due date': o['First due date'], 'Closed on': '', 'Notes': '' });
+      'Card ID': o['Card ID'] || '', 'Amount per instalment (₹)': varies ? list[0] : num(o.amt), 'Card EMI (₹)': emi && o['Card EMI (₹)'] ? num(o['Card EMI (₹)']) : '',
+      'Instalments': varies ? list.length : emi ? Math.round(num(o.Instalments)) : 1, 'First due date': o['First due date'], 'Closed on': '', 'Notes': '',
+      'Instalment amounts (₹)': varies ? list.join('; ') : '' });
     location.hash = '#r-' + id;
     afterSave('Saved');
   });
