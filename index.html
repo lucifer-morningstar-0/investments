@@ -453,7 +453,7 @@ function owedModel(D, pend, t) {
     const insts = [];
     for (let i = 0; i < n; i++) {
       const amt = amtOf(i);
-      const m = addMonths(first, i), due = dueDay ? withDay(m, dueDay) : m;
+      const m = addMonths(first, i * (num(a['Months between payments']) || 1)), due = dueDay ? withDay(m, dueDay) : m;
       const collect = new Date(due.getTime() - lead * DAY);
       const covered = Math.max(0, Math.min(amt, received - cum));
       cum += amt;
@@ -471,7 +471,7 @@ function owedModel(D, pend, t) {
       cardId: a['Card ID'], card: card ? card['Card name'] : '', amt, n, total, received, remaining, overdue, next, insts,
       paidCount: insts.filter(x => x.open <= 0).length, payments: paid,
       gap: cardEmi ? amt - cardEmi : null, cardEmi,
-      done: !!closedOn || remaining <= 0.5, closedOn, varies: custom.length > 0,
+      done: !!closedOn || remaining <= 0.5, closedOn, varies: custom.length > 0, notes: a['Notes'] || '',
       soon: next && (next.collect - t) / DAY <= SOON_DAYS ? next.open : 0,
     };
   }).filter(Boolean);
@@ -899,7 +899,9 @@ function viewReceivable(M, route) {
   let html = `<a class="back" href="#owed">Back to owed</a>
     <section class="hero"><div class="label">${esc(a.person)} owes you</div><div class="big">${money(a.remaining)}</div>
     <div class="sub"><span>${esc(a.purpose)}</span>${a.card ? `<span>On <b>${esc(a.card)}</b></span>` : ''}<span>Received <b>${money(a.received)}</b> of ${money(a.total)}</span></div></section>`;
-  if (a.varies) {
+  if (a.type === 'Loan' && a.notes) {
+    html += `<div class="note">${esc(a.notes)}</div>`;
+  } else if (a.varies) {
     html += `<div class="note">Amounts follow the card's schedule: ${a.insts.map(x => money(x.amt)).join(', ')}.</div>`;
   } else if (a.gap != null && Math.abs(a.gap) >= 1) {
     html += `<div class="note">${a.gap < 0 ? `They pay ${money(a.amt)} a month against a card EMI of ${money(a.cardEmi)}, so you cover <strong>${money(-a.gap)}</strong> each month.`
@@ -1087,6 +1089,52 @@ function viewAllocate(M, route) {
     <div class="btns" style="margin-top:12px"><button class="btn" type="submit">Save</button></div></form>`;
 }
 
+// Repayment schedule for a personal loan. Returns { gap, first, amounts, interest, note }.
+const LOAN_PLANS = { 'emi': 'monthly EMI on the reducing balance', 'int-m': 'interest monthly, principal at the end',
+  'int-q': 'interest every 3 months, principal at the end', 'int-y': 'interest yearly, principal at the end', 'bullet': 'all repaid at the end with simple interest' };
+function loanSchedule(P, ratePct, months, plan, lentOn) {
+  const r = ratePct / 100, r2 = x => Math.round(x * 100) / 100;
+  if (!(P > 0) || !(months >= 1) || !lentOn) return null;
+  let gap = 1, amounts = [];
+  if (plan === 'emi') {
+    const m = r / 12, emi = m ? P * m / (1 - Math.pow(1 + m, -months)) : P / months;
+    amounts = Array(months).fill(r2(emi));
+  } else if (plan === 'bullet') {
+    gap = months; amounts = [r2(P * (1 + r * months / 12))];
+  } else {
+    gap = plan === 'int-q' ? 3 : plan === 'int-y' ? 12 : 1;
+    const n = Math.max(1, Math.round(months / gap));
+    amounts = Array(n).fill(r2(P * r * gap / 12));
+    amounts[n - 1] = r2(amounts[n - 1] + P);
+  }
+  const total = amounts.reduce((s, x) => s + x, 0);
+  return { gap, first: addMonths(lentOn, gap), amounts, total, interest: total - P,
+    note: `Lent ${money(P)} on ${fmtDate(lentOn)} at ${ratePct}% a year for ${months} months, ${LOAN_PLANS[plan]}. Interest over the term: ${money(total - P)}.` };
+}
+
+// Reads an amortisation table pasted from a bank email or PDF.
+// Each row needs a date; the first amount after the date is the instalment and, if there are 5 or more, the last is the tax.
+function parsePastedSchedule(text, withTax) {
+  const rows = [];
+  String(text || '').split(/\r?\n/).forEach(line => {
+    let dm = /\b(\d{1,2})([\/\-.])(\d{1,2})\2(\d{4}|\d{2})\b/.exec(line);
+    if (dm) dm = [dm[0], dm[1], dm[3], dm[4]]; else {
+      const t = /\b(\d{1,2})[ \-]([A-Za-z]{3})[a-z]*[ \-,]+(\d{4})\b/.exec(line);
+      if (t) { dm = [t[0], t[1], t[2], t[3]]; dm.index = t.index; }
+    }
+    if (!dm) return;
+    const at = line.indexOf(dm[0]);
+    const rest = line.slice(at + dm[0].length);
+    const nums = (rest.match(/-?\d[\d,]*(?:\.\d+)?/g) || []).map(x => parseFloat(x.replace(/,/g, ''))).filter(x => !isNaN(x));
+    if (!nums.length) return;
+    const mon = isNaN(+dm[2]) ? ({ jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 })[dm[2].toLowerCase()] : +dm[2];
+    const yr = dm[3].length === 2 ? 2000 + +dm[3] : +dm[3];
+    const tax = nums.length >= 5 ? nums[nums.length - 1] : 0;
+    rows.push({ date: new Date(yr, mon - 1, +dm[1]), emi: nums[0], tax, amount: Math.round((nums[0] + (withTax ? tax : 0)) * 100) / 100 });
+  });
+  return rows;
+}
+
 function viewNewReceivable(M) {
   if (!S.data) return firstRun();
   const cards = M.owed.cards;
@@ -1094,18 +1142,36 @@ function viewNewReceivable(M) {
     <form id="f-arr" novalidate>
       <div class="two"><label>Person<input type="text" name="Person" required placeholder="For example, Rohan"></label>
       <label>For<input type="text" name="Purpose" required placeholder="For example, iPhone EMI"></label></div>
-      <div class="two"><label>Type<select name="Type" id="arr-type"><option>EMI</option><option>One-time</option></select></label>
+      <div class="two"><label>Type<select name="Type" id="arr-type"><option>EMI</option><option>Loan</option><option>One-time</option></select></label>
       <label>Paid with<select name="Card ID"><option value="">No card</option>${cards.map(c => `<option value="${esc(c['Card ID'])}">${esc(c['Card name'])}</option>`).join('')}</select></label></div>
       ${cards.length ? '' : '<p class="hint">To link a credit card and its bill date, <a href="#card-new">add the card</a> first.</p>'}
       <div class="two"><label id="amt-num"><span id="amt-l">They pay you each month (₹)</span><input type="number" name="amt" step="any" min="0" inputmode="decimal" required></label>
       <label class="emi-only">Number of months<input type="number" name="Instalments" min="1" step="1" inputmode="numeric" value="12"></label></div>
       <label class="emi-only">EMI charged on your card (₹)<input type="number" name="Card EMI (₹)" step="any" min="0" inputmode="decimal" placeholder="Optional, shows if you cover a difference"></label>
       <label class="emi-only" style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="arr-varies" style="width:auto;min-height:0"> Amount changes each month</label>
+      <div class="emi-only" id="paste-box" hidden style="display:grid;gap:8px">
+        <label>Paste the EMI schedule (optional)
+        <textarea id="sched-paste" rows="5" placeholder="Copy the amortisation table from the bank's email or PDF and paste it here" style="padding:11px 12px;border:1px solid var(--rule);border-radius:8px;background:var(--card);color:var(--ink);font:inherit"></textarea></label>
+        <label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="sched-tax" checked style="width:auto;min-height:0"> Friend also pays the GST on interest</label>
+        <div class="btns"><button class="btn ghost" type="button" id="sched-read">Read schedule</button></div>
+        <p class="hint" id="sched-msg" hidden></p></div>
       <label class="emi-only" id="varies-box" hidden>Amount for each month, one per line, in order (₹)
         <textarea name="amounts" rows="6" placeholder="2627.83&#10;2542.00&#10;2536.03" style="padding:11px 12px;border:1px solid var(--rule);border-radius:8px;background:var(--card);color:var(--ink);font:inherit"></textarea>
         <span class="hint">From the card's EMI schedule. If GST on interest is billed separately and your friend covers it, add it to each month's amount.</span></label>
-      <label><span id="date-l">Month the first card payment is due</span><input type="date" name="First due date" required value="${iso(today())}"></label>
-      <p class="hint" id="date-h">Any date in the month when you first pay a card bill that includes this EMI. The app uses the card's due day.</p>
+      <div id="loan-box" hidden style="display:grid;gap:14px">
+        <div class="two"><label>Amount lent (₹)<input type="number" name="lent" step="any" min="0" inputmode="decimal"></label>
+        <label>Interest, % a year<input type="number" name="rate" step="any" min="0" inputmode="decimal" placeholder="For example, 12"></label></div>
+        <div class="two"><label>Lent on<input type="date" name="lentOn" value="${iso(today())}"></label>
+        <label>Term in months<input type="number" name="term" min="1" step="1" inputmode="numeric" value="24"></label></div>
+        <label>How it is repaid<select name="plan">
+          <option value="emi">Monthly EMI, interest on the reducing balance</option>
+          <option value="int-m">Interest every month, principal at the end</option>
+          <option value="int-q">Interest every 3 months, principal at the end</option>
+          <option value="int-y">Interest every year, principal at the end</option>
+          <option value="bullet">Everything at the end, simple interest</option></select></label>
+        <p class="hint" id="loan-preview"></p></div>
+      <label id="date-wrap"><span id="date-l">Month the first card payment is due</span><input type="date" name="First due date" required value="${iso(today())}"></label>
+      </label><p class="hint" id="date-h">Any date in the month when you first pay a card bill that includes this EMI. The app uses the card's due day.</p>
       <p class="err" id="err" hidden></p>
       <div class="btns"><button class="btn" type="submit">Save</button></div></form>`;
 }
@@ -1367,22 +1433,61 @@ function bind() {
 
   const at = $('#arr-type');
   if (at) {
+    const f = $('#f-arr');
+    const loanPreview = () => {
+      const o = formObj(f), L = loanSchedule(num(o.lent), num(o.rate), Math.round(num(o.term)), o.plan, parseDate(o.lentOn));
+      $('#loan-preview').textContent = L ? `${L.amounts.length} payment${L.amounts.length === 1 ? '' : 's'}: ` +
+        (L.amounts.length > 1 && L.amounts[0] !== L.amounts[L.amounts.length - 1] ? `${money(L.amounts[0])} each, then ${money(L.amounts[L.amounts.length - 1])} at the end` : `${money(L.amounts[0])}${L.amounts.length > 1 ? ' each' : ''}`) +
+        `, first on ${fmtDate(L.first)}. Total back ${money(L.total)}, of which ${money(L.interest)} is interest.` : 'Enter the amount, rate and term to see the schedule.';
+    };
+    ['lent', 'rate', 'term', 'plan', 'lentOn'].forEach(n => f[n].addEventListener('input', loanPreview));
+    f.plan.addEventListener('change', loanPreview);
     const upd = () => {
+      const loan = at.value === 'Loan';
       const emi = at.value === 'EMI', hasCard = !!$('#f-arr')['Card ID'].value;
       document.querySelectorAll('.emi-only').forEach(el => el.hidden = !emi);
+      $('#loan-box').hidden = !loan; $('#date-wrap').hidden = loan; $('#amt-num').hidden = loan;
+      f['Card ID'].closest('label').hidden = loan;
+      if (loan) { $('#date-h').hidden = true; loanPreview(); return; }
       $('#amt-l').textContent = emi ? 'They pay you each month (₹)' : 'Amount they owe (₹)';
       const varies = emi && $('#arr-varies').checked;
-      $('#varies-box').hidden = !varies;
+      $('#varies-box').hidden = !varies; $('#paste-box').hidden = !varies;
       $('#amt-num').hidden = varies;
       $('#date-l').textContent = hasCard ? (emi ? 'Month the first card payment is due' : 'Month the card payment is due') : (emi ? 'First payment due' : 'Due date');
       $('#date-h').hidden = !hasCard;
     };
     at.addEventListener('change', upd); $('#f-arr')['Card ID'].addEventListener('change', upd); $('#arr-varies').addEventListener('change', upd); upd();
+    $('#sched-read').addEventListener('click', () => {
+      const rows = parsePastedSchedule($('#sched-paste').value, $('#sched-tax').checked), msg = $('#sched-msg');
+      msg.hidden = false;
+      if (!rows.length) { msg.textContent = 'No rows with a date and an amount were found. Check the paste, or type the amounts below.'; return; }
+      f.amounts.value = rows.map(r => r.amount.toFixed(2)).join('\n');
+      if (!f['Card EMI (₹)'].value) f['Card EMI (₹)'].value = rows[rows.length - 1].emi;
+      // First card payment: the card's next due day after the first billing date
+      const card = model().owed.cards.find(c => c['Card ID'] === f['Card ID'].value);
+      let due = rows[0].date;
+      if (card) { const d = num(card['Payment due day']); due = withDay(rows[0].date, d); if (due <= rows[0].date) due = withDay(addMonths(new Date(rows[0].date.getFullYear(), rows[0].date.getMonth(), 1), 1), d); }
+      f['First due date'].value = iso(due);
+      const tot = rows.reduce((s, r) => s + r.amount, 0), tax = rows.reduce((s, r) => s + r.tax, 0);
+      msg.textContent = `Read ${rows.length} instalments totalling ${money(tot)}${tax ? (f.querySelector('#sched-tax').checked ? `, including ${money(tax)} GST` : `. GST of ${money(tax)} is left out, so you cover it`) : ''}. ` +
+        (card ? `First card payment set to ${fmtDate(due)}.` : 'Pick the card above to set the first due date automatically.');
+    });
   }
   const far = $('#f-arr');
   if (far) far.addEventListener('submit', e => {
     e.preventDefault();
     const o = formObj(far), emi = o.Type === 'EMI';
+    if (o.Type === 'Loan') {
+      if (!o.Person.trim() || !o.Purpose.trim()) return showErr('Enter who borrowed and what it is for.');
+      const L = loanSchedule(num(o.lent), num(o.rate), Math.round(num(o.term)), o.plan, parseDate(o.lentOn));
+      if (!L) return showErr('Enter the amount lent, the interest rate, the term and the date.');
+      const lid = slugId(o.Person + '-' + o.Purpose, new Set(model().owed.list.map(a => a.id)), 24);
+      queue('Receivables', { 'Arrangement ID': lid, 'Person': o.Person.trim(), 'Purpose': o.Purpose.trim(), 'Type': 'Loan', 'Card ID': '',
+        'Amount per instalment (₹)': L.amounts[0], 'Card EMI (₹)': '', 'Instalments': L.amounts.length, 'First due date': iso(L.first),
+        'Closed on': '', 'Notes': L.note, 'Instalment amounts (₹)': L.amounts.join('; '), 'Months between payments': L.gap });
+      location.hash = '#r-' + lid;
+      return afterSave('Loan saved');
+    }
     const varies = emi && $('#arr-varies').checked, list = varies ? parseAmounts(o.amounts) : [];
     if (!o.Person.trim() || !o.Purpose.trim()) return showErr('Enter who owes you and what it is for.');
     if (varies && !list.length) return showErr('Enter the amount for each month, one per line.');
