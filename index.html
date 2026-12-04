@@ -410,6 +410,7 @@ function model() {
   });
 
   const owed = owedModel(D, pend, t);
+  const bank = bankModel(D, pend, accounts, t);
   const me = owners.find(o => o.name === 'Me');
   const owedByMe = capital.filter(c => c.accountOwner === 'Me').reduce((s, c) => s + c.owed, 0);
   return {
@@ -420,9 +421,86 @@ function model() {
     },
     me, owedByMe, netEquity: me ? me.value - owedByMe : -owedByMe,
     earmarked: goals.filter(g => !g.bought).reduce((s, g) => s + g.saved, 0),
-    owed,
+    owed, bank, liquidity: liquidityModel({ owners, capital, goals, owed, bank, me, owedByMe }, t),
     snapshots: (D.Snapshots || []).filter(s => /^\d{4}-\d{2}$/.test(String(s['Month']))),
   };
+}
+
+/* ---------- Bank accounts ---------- */
+const BANK_PLATFORMS = /^(SBI|HDFC|ICICI|Axis|Kotak|Federal|IDFC First|Bank of Baroda|Yes Bank|Union Bank|Canara|Bank)$/i;
+function bankModel(D, pend, accounts, t) {
+  const tx = [...(D['Bank Transactions'] || []), ...pend('Bank Transactions')].map(r => ({
+    d: parseDate(r['Date']), account: r['Account ID'], desc: r['Description'] || '', party: r['Party'] || '',
+    debit: num(r['Debit (₹)']), credit: num(r['Credit (₹)']), balance: r['Balance (₹)'] === '' ? null : num(r['Balance (₹)']),
+    category: r['Category'] || 'Other' })).filter(r => r.d);
+  const bals = [...(D['Bank Balances'] || []), ...pend('Bank Balances')].map(r => ({
+    d: parseDate(r['Date']), account: r['Account ID'], balance: num(r['Balance (₹)']), lien: num(r['Lien (₹)']), source: r['Source'] || '' })).filter(r => r.d);
+  const ids = new Set([...tx.map(r => r.account), ...bals.map(r => r.account),
+    ...accounts.filter(a => BANK_PLATFORMS.test(a['Platform'] || '')).map(a => a['Account ID'])]);
+  const list = [...ids].map(id => {
+    const a = accounts.find(x => x['Account ID'] === id) || {};
+    const b = bals.filter(r => r.account === id).sort((x, y) => (y.d - x.d) || (y.lien - x.lien))[0];
+    const lastTx = tx.filter(r => r.account === id && r.balance != null).sort((x, y) => y.d - x.d)[0];
+    const latest = b && (!lastTx || b.d >= lastTx.d) ? b : lastTx ? { d: lastTx.d, balance: lastTx.balance, lien: b ? b.lien : 0 } : null;
+    const balance = latest ? latest.balance : 0, lien = latest ? latest.lien : 0;
+    return { id, name: a['Account name'] || id, owner: a['Owner'] || 'Me', platform: a['Platform'] || '',
+      balance, lien, available: balance - lien, asOf: latest ? latest.d : null };
+  });
+  return { accounts: list, tx: tx.sort((a, b) => b.d - a.d), mine: list.filter(a => a.owner === 'Me') };
+}
+
+const LIQUID_FUND = /arbitrage|liquid|overnight|money market|ultra short|low duration/i;
+function liquidityModel(M, t) {
+  const me = M.me, ps = me ? me.positions : [];
+  const sumIf = f => ps.filter(f).reduce((s, p) => s + p.value, 0);
+  const liquid = sumIf(p => p.type === 'Mutual fund' && LIQUID_FUND.test(p.name));
+  const bonds = sumIf(p => p.type === 'Bond');
+  const market = (me ? me.value : 0) - liquid - bonds;
+  const cash = M.bank.mine.reduce((s, a) => s + a.available, 0), lien = M.bank.mine.reduce((s, a) => s + a.lien, 0);
+  const horizon = new Date(t.getTime() + 60 * DAY);
+  const dueOut = M.capital.filter(c => c.status !== 'Repaid' && c.accountOwner === 'Me' && c.maturity && c.maturity <= horizon)
+    .map(c => ({ label: `${c.lender}'s capital`, d: c.maturity, amount: c.atMaturity }));
+  const dueIn = M.owed.active.reduce((s, a) => s + a.insts.filter(x => x.open > 0 && x.collect <= horizon).reduce((q, x) => q + x.open, 0), 0);
+  const earmarked = M.goals.filter(g => !g.bought).reduce((s, g) => s + g.saved, 0);
+  const out = dueOut.reduce((s, x) => s + x.amount, 0);
+  return { cash, lien, liquid, bonds, market, earmarked, dueOut, out, dueIn, hasBank: M.bank.mine.length > 0,
+    position: cash + liquid - earmarked - out + dueIn,
+    netWorth: cash + lien + (me ? me.value : 0) + M.owed.outstanding - M.owedByMe };
+}
+
+// Categories for bank transactions. The Sheet's Category column wins once set, so corrections stick.
+function bankParty(desc) {
+  let m = /UPI\/(?:CR|DR)\/\d+\/([^/]+)\//i.exec(desc); if (m) return m[1].trim();
+  m = /(?:NEFT|IMPS|RTGS)\*[^*]*\*[^*]*\*(.+)$/i.exec(desc); if (m) return m[1].trim();
+  m = /ACH(?:Dr|Cr)\s+\S+\s+(.+)$/i.exec(desc); if (m) return m[1].trim();
+  m = /POS.*?\d{4,}\s+(.+)$/i.exec(desc); if (m) return m[1].trim();
+  return desc.replace(/^(DEP TFR|WDL TFR|DEBIT|CREDIT)\s+/i, '').slice(0, 40);
+}
+function bondKeys(assets) {
+  const norm = x => String(x).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+  const keys = [];
+  assets.filter(a => a['Type'] === 'Bond').forEach(a => {
+    const name = String(a['Name'] || ''), inner = /\(([^)]+)\)/.exec(name);
+    [name.replace(/\(.*\)/, ''), inner && inner[1]].filter(Boolean).forEach(n => {
+      const k = norm(n).split(' ').slice(0, 2).join(' ').slice(0, 11);
+      if (k.length >= 5) keys.push(k, k.replace(/ /g, ''));
+    });
+  });
+  return [...new Set(keys)];
+}
+function bankCategory(desc, isCredit, keys) {
+  const u = String(desc).toUpperCase(), n = u.replace(/[^A-Z0-9]+/g, ' ');
+  if (/GR[O0]WW|ZERODHA|UPSTOX|KUVERA|INDMONEY|WINT ?WEALTH|ANGEL ?ONE|PAYTM ?MONEY|NSE ?CLEARING|ICCL|MUTUAL ?FUND|\bCAMS\b|KFIN/.test(u)) return 'Investments';
+  if (isCredit && keys.some(k => n.includes(k) || n.replace(/ /g, '').includes(k))) return 'Bond payouts';
+  if (!isCredit && /CRED ?CLUB|CREDIT ?CARD|CARD ?PAYMENT|CC ?PAY/.test(u)) return 'Card bills';
+  if (isCredit && /SALARY|\bSAL\b|PAYROLL/.test(u)) return 'Salary';
+  if (isCredit && /INT\.? ?PD|INTEREST|SBINT/.test(u)) return 'Bank interest';
+  if (!isCredit && !/POS/.test(u) && /ATM ?WDL|\bATW\b|CASH ?WDL|\bNFS\b|CASH WITHDRAWAL/.test(u)) return 'Cash';
+  if (/SWIGGY|ZOMATO|FLIPKART|AMAZON|BLINKIT|ZEPTO|BIGBASKET|MYNTRA|INSTAMART|DMART|\bPOS\b/.test(u)) return 'Shopping and food';
+  if (/\bJIO|AIRTEL|VODAFONE|ELECTRIC|MSEDCL|BESCOM|BROADBAND|INSURANCE|\bLIC\b|RELIANCE/.test(u)) return 'Bills and recharges';
+  if (isCredit) return 'Received';
+  if (/UPI|IMPS|NEFT/.test(u)) return 'Payments';
+  return 'Other';
 }
 
 const SOON_DAYS = 7;
@@ -519,7 +597,7 @@ async function sync(opts = {}) {
   S.syncing = true; S.error = ''; renderStatus();
   try {
     // Send waiting entries first, one request per tab.
-    const order = ['Accounts', 'Assets', 'Transactions', 'Bond Schedule', 'Allocations', 'Goal Adjustments', 'Cards', 'Receivables', 'Receipts'];
+    const order = ['Accounts', 'Bank Balances', 'Bank Transactions', 'Assets', 'Transactions', 'Bond Schedule', 'Allocations', 'Goal Adjustments', 'Cards', 'Receivables', 'Receipts'];
     const total = S.pending.length; let done = 0;
     for (const sheet of order) {
       let items;
@@ -597,6 +675,7 @@ function viewHome(M) {
   </section>`;
   if (M.owners.length > 1) html += stackBar(M.owners.map(o => ({ k: o.name === 'Me' ? 'You' : o.name, v: o.value })));
 
+  html += viewLiquidity(M);
   html += `<h2>People</h2><div class="ledger">`;
   M.owners.forEach(o => {
     const sub = o.name === 'Me' && M.owedByMe ? `After capital owed: ${money(M.netEquity)}` : (n => `${n} holding${n === 1 ? '' : 's'}`)(o.positions.filter(p => p.held > 1e-9).length);
@@ -640,6 +719,74 @@ function viewHome(M) {
   if (M.snapshots.length >= 2) html += `<h2>Month-end history</h2><div class="ledger" style="padding:14px 16px">${historyChart(M.snapshots)}</div>`;
   const missing = M.owners.reduce((s, o) => s + o.missingPrices, 0);
   if (missing) html += `<p class="hint" style="margin-top:16px">${missing} holding${missing > 1 ? 's have' : ' has'} no current price, so ${missing > 1 ? 'they count' : 'it counts'} as zero. Add a price source in the Assets tab.</p>`;
+  return html;
+}
+
+function viewLiquidity(M) {
+  const L = M.liquidity;
+  if (!L.hasBank) {
+    return `<h2>Your money</h2><div class="note">Import your bank statement under Add, Import to see your cash alongside your investments and what is due.</div>`;
+  }
+  const B = M.bank.mine;
+  let html = `<h2>Your money</h2>` + stackBar([{ k: 'Bank', v: L.cash }, { k: 'Liquid funds', v: L.liquid }, { k: 'Stocks and funds', v: L.market }, { k: 'Bonds', v: L.bonds }].filter(x => x.v > 0));
+  html += `<div class="ledger" style="margin-top:12px">
+    <div class="row"><span class="name">Net worth</span><span class="amt">${money(L.netWorth)}</span>
+      <span class="meta">Bank, your investments and money owed to you, less what you owe</span><span class="meta2"></span></div>
+    <a class="row" href="#bank"><span class="name">Cash in bank</span><span class="amt">${money(L.cash)}</span>
+      <span class="meta">${B.map(a => esc(a.name)).join(', ')}, as of ${fmtDate(B.map(a => a.asOf).filter(Boolean).sort((a, b) => a - b)[0])}${L.lien ? `, ${money(L.lien)} on lien not counted` : ''}</span><span class="meta2"></span></a>
+    <div class="row"><span class="name">Liquid funds</span><span class="amt">${money(L.liquid)}</span><span class="meta">Arbitrage and similar funds, usually redeemable in 1 to 2 days</span><span class="meta2"></span></div>
+  </div>`;
+  html += `<h2>Cash over the next 60 days</h2><div class="ledger">
+    <div class="row"><span class="name">Bank and liquid funds</span><span class="amt">${money(L.cash + L.liquid)}</span><span class="meta"></span><span class="meta2"></span></div>
+    ${L.earmarked ? `<div class="row"><span class="name">Set aside for goals</span><span class="amt loss">−${money(L.earmarked)}</span><span class="meta">Assumed to be in the bank</span><span class="meta2"></span></div>` : ''}
+    ${L.dueOut.map(x => `<div class="row"><span class="name">${esc(x.label)}</span><span class="amt loss">−${money(x.amount)}</span><span class="meta">Due ${fmtDate(x.d)}</span><span class="meta2"></span></div>`).join('')}
+    ${L.dueIn ? `<a class="row" href="#owed"><span class="name">To collect from others</span><span class="amt gain">+${money(L.dueIn)}</span><span class="meta">Instalments due in the next 60 days, including overdue</span><span class="meta2"></span></a>` : ''}
+    <div class="row"><span class="name">${L.position >= 0 ? 'Left over' : 'Short by'}</span><span class="amt ${L.position >= 0 ? 'gain' : 'due-over'}">${money(Math.abs(L.position))}</span>
+      <span class="meta">${L.position >= 0 ? 'After these, without selling stocks, equity funds or bonds' : 'You would need to sell other investments or add money to cover this'}</span><span class="meta2"></span></div>
+  </div>`;
+  return html;
+}
+
+function viewBank(M) {
+  if (!S.data) return firstRun();
+  const Bk = M.bank;
+  if (!Bk.accounts.length) return `<a class="back" href="#home">Back to home</a><section class="hero"><div class="label">Bank</div></section>
+    <div class="note">No bank accounts yet. Download a statement from netbanking as Excel and import it under Add, Import.</div>
+    <div class="btns" style="margin-top:12px"><a class="btn" href="#add" data-tab="import">Import a statement</a></div>`;
+  const total = Bk.mine.reduce((s, a) => s + a.available, 0);
+  let html = `<a class="back" href="#home">Back to home</a>
+    <section class="hero"><div class="label">Available in your bank accounts</div><div class="big">${money(total)}</div></section>
+    <div class="ledger">${Bk.accounts.map(a => `<div class="row"><span class="name">${esc(a.name)}${a.owner !== 'Me' ? ` (${esc(a.owner)})` : ''}</span>
+      <span class="amt">${money(a.available)}</span><span class="meta">As of ${fmtDate(a.asOf)}${a.lien ? `. Balance ${money(a.balance)}, of which ${money(a.lien)} is on lien` : ''}</span><span class="meta2"></span></div>`).join('')}</div>`;
+  const last = Bk.tx[0];
+  if (last && (today() - last.d) / DAY > 35) html += `<p class="hint" style="margin-top:8px">Transactions run to ${fmtDate(last.d)}. Import a newer statement to bring this up to date.</p>`;
+
+  // Month by month
+  const months = {};
+  Bk.tx.forEach(r => {
+    const k = r.d.getFullYear() * 12 + r.d.getMonth();
+    const m = months[k] || (months[k] = { d: new Date(r.d.getFullYear(), r.d.getMonth(), 1), inn: 0, out: 0, cats: {} });
+    m.inn += r.credit; m.out += r.debit;
+    if (r.debit) m.cats[r.category] = (m.cats[r.category] || 0) + r.debit;
+  });
+  const ms = Object.values(months).sort((a, b) => b.d - a.d);
+  const sel = ms.find(m => iso(m.d) === S.bankMonth) || ms[0];
+  if (ms.length) {
+    html += `<h2>Money in and out</h2><div class="ledger">${ms.slice(0, 12).map((m, i) => `<button type="button" class="row" data-bmonth="${iso(m.d)}" style="width:100%;border:0;border-top:${i ? '1px solid var(--rule)' : '0'};background:${m === sel ? 'var(--teal-soft)' : 'none'};text-align:left;cursor:pointer;font:inherit;color:inherit">
+      <span class="name">${fmtMonth(m.d)}</span><span class="amt ${tone(m.inn - m.out)}">${signed(m.inn - m.out)}</span>
+      <span class="meta">In ${money(m.inn)}, out ${money(m.out)}</span><span class="meta2"></span></button>`).join('')}</div>`;
+    const cats = Object.entries(sel.cats).sort((a, b) => b[1] - a[1]);
+    html += `<h2>Where it went, ${fmtMonth(sel.d)}</h2>` + stackBar(cats.map(([k, v]) => ({ k, v })));
+    html += `<div class="ledger" style="margin-top:12px">${cats.map(([k, v]) => `<div class="row"><span class="name">${esc(k)}</span><span class="amt">${money(v)}</span>
+      <span class="meta">${Math.round(v / sel.out * 100)}% of money out</span><span class="meta2"></span></div>`).join('')}</div>`;
+    const spend = cats.filter(([k]) => !['Investments', 'Card bills'].includes(k)).reduce((s, [, v]) => s + v, 0);
+    html += `<p class="hint" style="margin-top:8px">Excluding investments and card bill payments, direct spending was ${money(spend)}. Card spending shows up here only as the bill payment.</p>`;
+  }
+  const list = Bk.tx.filter(r => sel && r.d.getFullYear() === sel.d.getFullYear() && r.d.getMonth() === sel.d.getMonth());
+  html += `<h2>Transactions${sel ? ', ' + fmtMonth(sel.d) : ''}</h2><div class="ledger">${list.map(r => `<div class="row">
+    <span class="name">${esc(r.party || r.desc)}</span><span class="amt ${r.credit ? 'gain' : ''}">${r.credit ? '+' + money(r.credit) : '−' + money(r.debit)}</span>
+    <span class="meta">${fmtDate(r.d)}, ${esc(r.category)}</span><span class="meta2"></span></div>`).join('') || '<div class="empty"><p>No transactions.</p></div>'}</div>
+    <p class="hint" style="margin-top:12px">To fix a category, change it in the Bank Transactions tab of your Sheet. Your change is kept on future imports.</p>`;
   return html;
 }
 
@@ -943,11 +1090,24 @@ function viewImport(M) {
   let html = `<div style="margin-top:14px;display:grid;gap:12px">
     <label>Statement file<input type="file" id="imp-file" accept=".xlsx,.xls"></label>
     ${lastGrowwHint(M)}
-    <p class="hint">Supported: Groww stocks P&L report, Groww mutual fund order history, and the Wint Wealth master report. Entries already recorded are skipped, so importing an overlapping statement is safe.</p>`;
+    <p class="hint">Supported: Groww stocks P&L report, Groww mutual fund order history, the Wint Wealth master report, and bank statements downloaded as Excel (tested with SBI). Entries already recorded are skipped, so importing an overlapping statement is safe.</p>`;
   if (I.error) html += `<p class="err">${esc(I.error)}</p>`;
-  if (I.parsed) {
+  if (I.parsed && I.parsed.kind === 'bank') {
     const P = I.parsed, plan = I.plan;
-    const accOpts = M.accounts.map(a => `<option value="${esc(a['Account ID'])}" ${a['Account ID'] === I.account ? 'selected' : ''}>${esc(a['Account name'])}</option>`).join('');
+    const banks = M.bank.accounts;
+    const opts = banks.map(a => `<option value="${esc(a.id)}" ${a.id === I.account ? 'selected' : ''}>${esc(a.name)}</option>`).join('') +
+      ['Me', ...M.owners.map(o => o.name).filter(n => n !== 'Me')].map(o => `<option value="__bank:${esc(o)}" ${I.account === '__bank:' + o ? 'selected' : ''}>New: ${o === 'Me' ? 'My' : esc(o) + "'s"} ${esc(P.bank)} account${P.last4 ? ' ••' + esc(P.last4) : ''}</option>`).join('');
+    const latest = P.balances.slice().sort((a, b) => b.date.localeCompare(a.date))[0];
+    html += `<div class="ledger"><div class="row"><span class="name">${esc(P.label)}${P.last4 ? ' ••' + esc(P.last4) : ''}</span><span class="amt"></span>
+      <span class="meta">${fmtDate(parseDate(P.period.from))} to ${fmtDate(parseDate(P.period.to))}</span><span class="meta2"></span></div>
+      <div class="row"><span class="name">New transactions</span><span class="amt">${plan.txRows.length}</span><span class="meta">${plan.skipped} already recorded and skipped</span><span class="meta2"></span></div>
+      ${latest ? `<div class="row"><span class="name">Balance</span><span class="amt">${money(latest.balance)}</span><span class="meta">On ${fmtDate(parseDate(latest.date))}${latest.lien ? `, ${money(latest.lien)} on lien` : ''}</span><span class="meta2"></span></div>` : ''}
+      <div class="row"><span class="name">Categories</span><span class="amt"></span><span class="meta">${Object.entries(plan.cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${v}`).join(', ')}</span><span class="meta2"></span></div></div>
+      <label>Which account is this?<select id="imp-acc">${opts}</select></label>
+      <div class="btns"><button class="btn" type="button" id="imp-go" ${plan.txRows.length || plan.balRows.length ? '' : 'disabled'}>Import ${plan.txRows.length} transactions</button></div>`;
+  } else if (I.parsed) {
+    const P = I.parsed, plan = I.plan;
+    const accOpts = M.accounts.filter(a => !BANK_PLATFORMS.test(a['Platform'] || '')).map(a => `<option value="${esc(a['Account ID'])}" ${a['Account ID'] === I.account ? 'selected' : ''}>${esc(a['Account name'])}</option>`).join('');
     const newAcc = P.kind === 'wint' && !M.accounts.some(a => /wint/i.test(a['Platform'] || '')) ? `<option value="__new__" ${I.account === '__new__' ? 'selected' : ''}>New: My Wint Wealth account</option>` : '';
     html += `<div class="ledger"><div class="row"><span class="name">${esc(P.label)}</span><span class="amt"></span>
       <span class="meta">${P.period && P.period.from ? `${fmtDate(parseDate(P.period.from))} to ${fmtDate(parseDate(P.period.to))}` : esc(I.fileName || '')}</span><span class="meta2"></span></div>
@@ -1026,14 +1186,60 @@ function planImport(P, accountId) {
   return { assetRows, txRows, schedRows, skipped, overlap, lastTo };
 }
 
+function bankAccountId(P, choice) {
+  return choice.startsWith('__bank:') ? (P.bank + '-' + (P.last4 || 'BANK')).toUpperCase().replace(/[^A-Z0-9]+/g, '-') : choice;
+}
+function planBankImport(P, accountId) {
+  const D = S.data || {};
+  const have = new Set([...(D['Bank Transactions'] || []), ...S.pending.filter(p => p.sheet === 'Bank Transactions').map(p => p.row)].map(r => String(r['Entry ID'])));
+  const haveBal = new Set([...(D['Bank Balances'] || []), ...S.pending.filter(p => p.sheet === 'Bank Balances').map(p => p.row)].map(r => String(r['Entry ID'])));
+  const keys = bondKeys(model().assets), cats = {};
+  let skipped = 0;
+  const txRows = [];
+  P.txns.forEach(t => {
+    const id = accountId + ':' + t.key;
+    if (have.has(id)) { skipped++; return; }
+    const category = bankCategory(t.desc, t.credit > 0, keys);
+    cats[category] = (cats[category] || 0) + 1;
+    txRows.push({ 'Date': t.date, 'Account ID': accountId, 'Description': t.desc, 'Party': bankParty(t.desc), 'Debit (₹)': t.debit || '',
+      'Credit (₹)': t.credit || '', 'Balance (₹)': t.balance == null ? '' : t.balance, 'Category': category, 'Entry ID': id });
+  });
+  const balRows = P.balances.filter(b => !haveBal.has(accountId + ':' + b.key)).map(b => ({ 'Date': b.date, 'Account ID': accountId,
+    'Balance (₹)': b.balance, 'Lien (₹)': b.lien || '', 'Source': b.source, 'Entry ID': accountId + ':' + b.key }));
+  return { txRows, balRows, skipped, cats };
+}
+
 function defaultAccount(P, M) {
+  if (P.kind === 'bank') {
+    const hit = M.bank.accounts.find(a => P.last4 && a.id.endsWith('-' + P.last4));
+    return hit ? hit.id : '__bank:Me';
+  }
   if (P.kind === 'wint') { const w = M.accounts.find(a => /wint/i.test(a['Platform'] || '')); return w ? w['Account ID'] : '__new__'; }
-  const g = M.accounts.find(a => /groww/i.test(a['Platform'] || '') && a['Owner'] === 'Me') || M.accounts[0];
+  const g = M.accounts.find(a => /groww/i.test(a['Platform'] || '') && a['Owner'] === 'Me') || M.accounts.find(a => !BANK_PLATFORMS.test(a['Platform'] || ''));
   return g ? g['Account ID'] : '';
 }
 
 async function runImport() {
   const I = S.imp; if (!I || !I.parsed) return;
+  if (I.parsed.kind === 'bank') {
+    const P = I.parsed, accId = bankAccountId(P, I.account);
+    if (I.account.startsWith('__bank:') && !model().accounts.some(a => a['Account ID'] === accId)) {
+      const owner = I.account.slice(7);
+      queue('Accounts', { 'Account ID': accId, 'Account name': `${owner === 'Me' ? '' : owner + "'s "}${P.bank} ${P.last4 ? '••' + P.last4 : 'account'}`,
+        'Owner': owner, 'Platform': P.bank, 'Notes': 'Bank account' });
+    }
+    const plan = planBankImport(P, accId);
+    queueMany('Bank Balances', plan.balRows);
+    queueMany('Bank Transactions', plan.txRows);
+    S.imp = { result: `<div class="note">Saved ${plan.txRows.length} transactions. ${navigator.onLine && S.cfg.url ? 'Sending them to your Sheet now.' : 'They will be sent to your Sheet when you are online.'}</div>` };
+    render();
+    if (navigator.onLine && S.cfg.url) {
+      await sync({});
+      if (!S.pending.length) S.imp = { result: `<div class="note"><strong>Import complete.</strong> ${plan.txRows.length} transactions added. <a href="#bank">See your bank page</a>.</div>` };
+      render();
+    }
+    return;
+  }
   let acc = I.account;
   if (acc === '__new__') {
     acc = 'MY-WINT';
@@ -1283,6 +1489,8 @@ function pendingLabel(p) {
     'Receivables': () => `${r['Person']} owes you, ${r['Purpose']}`,
     'Receipts': () => `Payment for ${r['Arrangement ID']}`,
     'Accounts': () => `New account ${r['Account name']}`,
+    'Bank Transactions': () => `Bank: ${r['Party'] || r['Description']}`,
+    'Bank Balances': () => `Bank balance ${r['Account ID']}`,
     'Bond Schedule': () => `Bond payout ${r['Asset ID']}`,
     'Allocations': () => `${r['Units'] === 0 ? 'Removed' : 'Set aside'} ${r['Asset ID']} for ${r['Arrangement ID']}`,
   }[p.sheet] || (() => p.sheet))();
@@ -1309,11 +1517,12 @@ function render() {
   else if (r.startsWith('r-')) html = viewReceivable(M, r);
   else if (r.startsWith('t-')) html = viewTrades(M, r);
   else if (r.startsWith('a-')) html = viewAllocate(M, r);
+  else if (r === 'bank') html = viewBank(M);
   else if (r.startsWith('o-')) html = viewOwner(M, r);
   else if (r.startsWith('c-')) html = viewCapital(M, r);
   else html = viewHome(M);
   $('#view').innerHTML = html;
-  const tabFor = r.startsWith('o-') || r.startsWith('c-') || r.startsWith('t-') || r.startsWith('a-') ? 'home' : (r.startsWith('r-') || r === 'owed-new' || r === 'card-new') ? 'owed' : r;
+  const tabFor = r.startsWith('o-') || r.startsWith('c-') || r.startsWith('t-') || r.startsWith('a-') || r === 'bank' ? 'home' : (r.startsWith('r-') || r === 'owed-new' || r === 'card-new') ? 'owed' : r;
   document.querySelectorAll('.tabs a').forEach(a => a.setAttribute('aria-current', a.getAttribute('href') === '#' + tabFor ? 'page' : 'false'));
   bind();
 }
@@ -1386,6 +1595,7 @@ function bind() {
     afterSave('Asset saved');
   });
 
+  document.querySelectorAll('[data-bmonth]').forEach(b => b.addEventListener('click', () => { S.bankMonth = b.dataset.bmonth; render(); }));
   document.querySelectorAll('[data-period]').forEach(b => b.addEventListener('click', () => { S.tradePeriod = b.dataset.period; render(); }));
   const impFile = $('#imp-file');
   if (impFile) impFile.addEventListener('change', async () => {
@@ -1395,15 +1605,17 @@ function bind() {
       const X = await loadXlsx();
       const wb = X.read(await f.arrayBuffer(), { type: 'array' });
       const parsed = Importers.detect(wb, X);
-      if (!parsed || (!parsed.txns.length && !parsed.assets.length)) throw new Error('This file is not a supported statement. Use the Groww stocks P&L, Groww mutual fund order history, or Wint Wealth master report.');
+      if (!parsed || (!parsed.txns.length && !parsed.assets.length)) throw new Error('This file is not a supported statement. Use the Groww stocks P&L, Groww mutual fund order history, Wint Wealth master report, or a bank statement downloaded as Excel.');
       const M = model(), account = defaultAccount(parsed, M);
-      S.imp = { parsed, fileName: f.name, account, plan: planImport(parsed, account === '__new__' ? 'MY-WINT' : account) };
+      S.imp = { parsed, fileName: f.name, account, plan: parsed.kind === 'bank' ? planBankImport(parsed, bankAccountId(parsed, account)) : planImport(parsed, account === '__new__' ? 'MY-WINT' : account) };
     } catch (e) { S.imp = { error: e.message }; }
     render();
   });
   const impAcc = $('#imp-acc');
   if (impAcc) impAcc.addEventListener('change', () => {
-    S.imp.account = impAcc.value; S.imp.plan = planImport(S.imp.parsed, impAcc.value === '__new__' ? 'MY-WINT' : impAcc.value); render();
+    S.imp.account = impAcc.value;
+    S.imp.plan = S.imp.parsed.kind === 'bank' ? planBankImport(S.imp.parsed, bankAccountId(S.imp.parsed, impAcc.value)) : planImport(S.imp.parsed, impAcc.value === '__new__' ? 'MY-WINT' : impAcc.value);
+    render();
   });
   const impGo = $('#imp-go');
   if (impGo) impGo.addEventListener('click', () => { impGo.disabled = true; runImport(); });

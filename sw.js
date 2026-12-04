@@ -1,5 +1,5 @@
 // Keeps the app usable offline. Your data is stored separately in the browser, not here.
-const CACHE = 'investments-v4';
+const CACHE = 'investments-v5';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png',
                './icon-maskable-512.png', './apple-touch-icon.png', './importers.js'];
 

@@ -174,11 +174,71 @@
       stats: { bonds: Object.keys(assets).length, payouts: txns.filter(t => t.type !== 'Buy').length, upcoming: schedule.filter(s => s.date >= today).length } };
   }
 
+  /* ---------- Bank statements (built on SBI, works with most layouts) ---------- */
+  const BANKS = [[/state bank of india|\bSBIN/i, 'SBI'], [/hdfc bank|\bHDFC0/i, 'HDFC'], [/icici bank|\bICIC0/i, 'ICICI'],
+    [/axis bank|\bUTIB0/i, 'Axis'], [/kotak/i, 'Kotak'], [/federal bank|\bFDRL0/i, 'Federal'], [/idfc first/i, 'IDFC First'],
+    [/bank of baroda|\bBARB0/i, 'Bank of Baroda'], [/yes bank|\bYESB0/i, 'Yes Bank'], [/union bank/i, 'Union Bank'], [/canara/i, 'Canara']];
+  const signedAmt = v => { const s = String(v == null ? '' : v); const n = num(s); return /\bDR\b|DR$/i.test(s.trim()) ? -n : n; };
+
+  function bank(wb, XLSX) {
+    for (const name of wb.SheetNames) {
+      const rs = rows(wb.Sheets[name], XLSX);
+      const hi = findRow(rs, r => {
+        const l = r.map(x => x.toLowerCase());
+        return l.some(x => /^(txn |tran |transaction |post(ing)? )?date$/.test(x)) && l.some(x => x.includes('balance')) &&
+          l.some(x => /debit|withdrawal/.test(x)) && l.some(x => /credit|deposit/.test(x));
+      });
+      if (hi < 0) continue;
+      const h = rs[hi].map(x => clean(x).toLowerCase());
+      const pick = re => h.findIndex(x => re.test(x));
+      const c = { date: pick(/^(txn |tran |transaction |post(ing)? )?date$/), desc: pick(/details|narration|description|particulars|remarks/),
+        ref: pick(/ref|cheque|chq/), dr: pick(/debit|withdrawal/), cr: pick(/credit|deposit/), bal: pick(/balance/) };
+
+      const head = rs.slice(0, hi).flat().filter(v => v != null && v !== '').map(String).join('\n');
+      const find = re => { const m = re.exec(head); return m ? m[1].trim() : null; };
+      const bankName = (BANKS.find(([re]) => re.test(head)) || [null, 'Bank'])[1];
+      const acct = find(/Account\s*(?:Number|No\.?)\s*:?\s*([0-9Xx*]{6,})/i);
+      const pm = /(?:Statement\s+)?From\s*:?\s*([0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{2,4}|\d{1,2}\s+\w{3}\s+\d{4})\s+to\s*:?\s*([0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{2,4}|\d{1,2}\s+\w{3}\s+\d{4})/i.exec(head);
+      const stmtDate = toIso(find(/Date of Statement\s*:?\s*([0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4})/i));
+      const clearBal = find(/(?:Clear|Available|Current)\s+Balance\s*:?\s*(?:₹|INR|Rs\.?)?\s*([-\d,]+\.?\d*\s*(?:CR|DR)?)/i);
+      const lien = find(/Lien\s*(?:Amount)?\s*:?\s*([\d,]+\.?\d*)/i);
+
+      const txns = [];
+      for (let i = hi + 1; i < rs.length; i++) {
+        const r = rs[i]; if (!r) continue;
+        const date = toIso(r[c.date]); if (!date) continue;
+        const dr = r2(Math.abs(num(r[c.dr]))), cr = r2(Math.abs(num(r[c.cr])));
+        if (!dr && !cr) continue;
+        const desc = clean(String(r[c.desc] == null ? '' : r[c.desc]).replace(/\r?\n ?/g, '')).replace(/\s+\d{9,}\s+AT\s+\d+\s+.*$/i, '').replace(/\s{2,}/g, ' ');
+        const bal = c.bal >= 0 && r[c.bal] != null && r[c.bal] !== '' ? r2(signedAmt(r[c.bal])) : null;
+        txns.push({ date, desc, ref: c.ref >= 0 ? clean(r[c.ref]) : '', debit: dr, credit: cr, balance: bal, key: `b:${date}:${dr}:${cr}:${bal}` });
+      }
+      if (!txns.length) continue;
+      // Keep oldest first; some banks list newest first
+      if (txns[0].date > txns[txns.length - 1].date) txns.reverse();
+
+      const period = pm ? { from: toIso(pm[1]), to: toIso(pm[2]) } : { from: txns[0].date, to: txns[txns.length - 1].date };
+      const balances = [];
+      // Closing balance: the statement summary if it has one, else the last running balance
+      let closing = null;
+      const si = findRow(rs, r => r.some(x => /^closing balance/i.test(x)), hi + 1);
+      if (si >= 0 && rs[si + 1]) { const ci = rs[si].findIndex(x => /^closing balance/i.test(clean(x))); closing = r2(signedAmt(rs[si + 1][ci])); }
+      if (closing == null || isNaN(closing)) closing = txns[txns.length - 1].balance;
+      if (closing != null) balances.push({ date: period.to || txns[txns.length - 1].date, balance: closing, lien: 0, source: 'Closing balance on statement', key: `bb:${period.to}` });
+      if (clearBal && stmtDate) balances.push({ date: stmtDate, balance: r2(signedAmt(clearBal)), lien: lien ? r2(num(lien)) : 0, source: 'Balance on statement date', key: `bb:${stmtDate}` });
+
+      return { kind: 'bank', label: `${bankName} account statement`, bank: bankName, last4: acct ? acct.replace(/\D/g, '').slice(-4) : '',
+        period, txns, balances, assets: [], schedule: [],
+        stats: { txns: txns.length, debits: txns.filter(t => t.debit).length, credits: txns.filter(t => t.credit).length } };
+    }
+    return null;
+  }
+
   function detect(wb, XLSX) {
     if (wb.Sheets['Trade Level']) return growwStocks(wb, XLSX);
     if (wb.Sheets['Investment Summary Report']) return wint(wb, XLSX);
-    if (wb.Sheets['Transactions']) return growwFunds(wb, XLSX);
-    return null;
+    if (wb.Sheets['Transactions']) { const g = growwFunds(wb, XLSX); if (g) return g; }
+    return bank(wb, XLSX);
   }
 
   root.Importers = { detect, toIso };
